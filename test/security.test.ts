@@ -7,6 +7,7 @@ import { createFetchStealthTool } from "../src/tool.js";
 import { createStealthWebFetchProvider } from "../src/provider.js";
 import { sidecarHealth } from "../src/sidecar.js";
 import { resolvePluginConfig } from "../src/config.js";
+import { runStealthFetch } from "../src/stealth.js";
 import { startFakeSidecar, okPayload, openclawConfig } from "./helpers.js";
 
 const MARKER = "SYNTHETIC_DIAGNOSTIC_SENTINEL";
@@ -53,6 +54,21 @@ describe("provider default routing", () => {
 });
 
 describe("diagnostic minimization", () => {
+  it("keeps direct API calls compatible and never logs arbitrary source values", async () => {
+    const logs: string[] = [];
+    const deps = {
+      logger: { info: (s: string) => logs.push(s), warn: (s: string) => logs.push(s), error: (s: string) => logs.push(s) },
+      fetchImpl: async () => json(okPayload()),
+    };
+    const input = { url: signed, extractMode: "text" } as const;
+    await runStealthFetch(input, resolvePluginConfig(), deps);
+    await runStealthFetch({ ...input, source: MARKER as never }, resolvePluginConfig(), deps);
+    expect(logs).toHaveLength(2);
+    for (const line of logs) {
+      expect(line).toContain("source=api outcome=ok");
+      expect(line).not.toContain(MARKER);
+    }
+  });
   it("reports non-2xx content separately and does not retry it", async () => {
     const logs: string[] = [];
     const tool = createFetchStealthTool({

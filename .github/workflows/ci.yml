@@ -24,6 +24,8 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run test:pack
+        env:
+          PACK_DESTINATION: ${{ runner.temp }}/stealth-package
       - uses: actions/setup-python@v5
         if: matrix.openclaw == '2026.10.5'
         with:
@@ -35,3 +37,11 @@ jobs:
       - run: ../.venv/bin/python -m pytest -q
         if: matrix.openclaw == '2026.10.5'
         working-directory: sidecar
+      - name: Save tested release archive
+        if: matrix.openclaw == '2026.10.5' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: stealth-package
+          path: ${{ runner.temp }}/stealth-package/*.tgz
+          if-no-files-found: error
+          retention-days: 14

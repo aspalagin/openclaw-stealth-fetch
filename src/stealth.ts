@@ -29,7 +29,7 @@ export interface StealthDeps {
 }
 
 export interface StealthFetchParams {
-  source: "web_fetch" | "fetch_stealth";
+  source?: "web_fetch" | "fetch_stealth";
   url: string;
   extractMode: ExtractMode;
   maxChars?: number;
@@ -211,7 +211,9 @@ export async function runStealthFetch(
 ): Promise<StealthFetchResult> {
   const logger = deps.logger ?? silentLogger;
   const startedAt = performance.now();
-  const prefix = `[stealth-fetch] v${PLUGIN_VERSION} source=${params.source}`;
+  const { source } = params;
+  const caller = source === "web_fetch" || source === "fetch_stealth" ? source : "api";
+  const prefix = `[stealth-fetch] v${PLUGIN_VERSION} source=${caller}`;
   let result: StealthFetchResult;
   try {
     result = await fetchPage(params, cfg, deps, signal);
