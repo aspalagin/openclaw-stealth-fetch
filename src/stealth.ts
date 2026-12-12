@@ -10,6 +10,7 @@ import { FirecrawlKeylessError, firecrawlKeylessScrape } from "./firecrawl.js";
 import {
   SidecarBlockedError,
   SidecarUnavailableError,
+  sidecarDeadlineMs,
   sidecarFetch,
   type SidecarClientOptions,
 } from "./sidecar.js";
@@ -98,6 +99,7 @@ async function firecrawlFallback(
   deps: StealthDeps,
   signal: AbortSignal | undefined,
   reason: string,
+  deadlineMs: number,
 ): Promise<StealthFetchResult> {
   const result = await firecrawlKeylessScrape({
     url: params.url,
@@ -107,7 +109,7 @@ async function firecrawlFallback(
     signal,
     fetchImpl: deps.firecrawlFetchImpl,
     endpoint: deps.firecrawlEndpoint,
-  });
+  }, deadlineMs);
   // Firecrawl без ключа отдаёт 200 и на странице капчи — такой «успех» откатом не считается.
   const challenge = detectChallengePage({ finalUrl: result.finalUrl, title: result.title, text: result.text });
   if (challenge) {
@@ -151,6 +153,7 @@ async function fetchPage(
   params: StealthFetchParams,
   cfg: StealthPluginConfig,
   deps: StealthDeps,
+  timing: { startedAt: number; fallbackStarted: boolean },
   signal?: AbortSignal,
 ): Promise<StealthFetchResult> {
   throwIfAbortedSafe(signal);
@@ -180,18 +183,21 @@ async function fetchPage(
     ...(params.noCache ? { noCache: true } : {}),
   };
 
+  const deadlineMs = sidecarDeadlineMs(request.timeoutSeconds, client.clientTimeoutGraceMs, timing.startedAt);
   try {
-    return toResult(await sidecarFetch(request, client), egress);
+    return toResult(await sidecarFetch(request, client, deadlineMs), egress);
   } catch (err) {
     throwIfAbortedSafe(signal);
     if (!(err instanceof SidecarBlockedError || err instanceof SidecarUnavailableError)) throw err;
     const failure = err instanceof SidecarBlockedError ? err : new SidecarUnavailableError(
       `stealth-fetch sidecar unavailable (systemctl status stealth-fetch): ${err.message}`,
     );
-    if (!cfg.firecrawlFallback) throw failure;
+    // Do not disclose the URL to a fallback without even one full second left.
+    if (!cfg.firecrawlFallback || deadlineMs - performance.now() < 1_000) throw failure;
 
     try {
-      return await firecrawlFallback(params, cfg, deps, signal, fallbackReason(failure));
+      timing.fallbackStarted = true;
+      return await firecrawlFallback(params, cfg, deps, signal, fallbackReason(failure), deadlineMs);
     } catch (fallbackErr) {
       throwIfAbortedSafe(signal);
       if (failure instanceof SidecarBlockedError) {
@@ -211,18 +217,19 @@ export async function runStealthFetch(
 ): Promise<StealthFetchResult> {
   const logger = deps.logger ?? silentLogger;
   const startedAt = performance.now();
+  const timing = { startedAt, fallbackStarted: false };
   const { source } = params;
   const caller = source === "web_fetch" || source === "fetch_stealth" ? source : "api";
   const prefix = `[stealth-fetch] v${PLUGIN_VERSION} source=${caller}`;
   let result: StealthFetchResult;
   try {
-    result = await fetchPage(params, cfg, deps, signal);
+    result = await fetchPage(params, cfg, deps, timing, signal);
     throwIfAbortedSafe(signal);
   } catch (err) {
     const outcome = signal?.aborted ? "aborted"
       : err instanceof SidecarBlockedError ? "blocked"
       : err instanceof SidecarUnavailableError ? "unavailable" : "error";
-    const failedFallback = cfg.firecrawlFallback && (outcome === "blocked" || outcome === "unavailable");
+    const failedFallback = timing.fallbackStarted && (outcome === "blocked" || outcome === "unavailable");
     const elapsedMs = Math.round(performance.now() - startedAt);
     logger.warn(`${prefix} outcome=${outcome} elapsedMs=${elapsedMs}${failedFallback ? " fallback=failed" : ""}`);
     throw err;
