@@ -1,3 +1,4 @@
+import { setImmediate as yieldTurn } from "node:timers/promises";
 import { abortError, throwIfAbortedSafe } from "./diagnostics.js";
 import type { FetchLike } from "./types.js";
 
@@ -25,8 +26,11 @@ export async function readBoundedText(
   let used = 0;
   let text = "";
   let completed = false;
+  let reads = 0;
   try {
     for (;;) {
+      // Include empty chunks: a continuously ready reader must not starve cancellation.
+      if (++reads % 256 === 0) await yieldTurn();
       // A stream of immediately resolved reads can starve the timeout callback.
       if (budget && (budget.signal.aborted || performance.now() >= budget.deadlineMs)) throw abortError();
       const { value, done } = await reader.read();
@@ -60,8 +64,8 @@ export async function readBoundedText(
 /** One monotonic cutoff for headers and body, even if a transport ignores abort. */
 export async function fetchBoundedText(
   fetchImpl: FetchLike, url: string, init: RequestInit,
-  { maxBytes, deadlineMs, signal, skipBodyStatus }: {
-    maxBytes: number; deadlineMs: number; signal?: AbortSignal; skipBodyStatus?: number;
+  { maxBytes, deadlineMs, signal, skipBodyStatuses }: {
+    maxBytes: number; deadlineMs: number; signal?: AbortSignal; skipBodyStatuses?: readonly number[];
   },
 ): Promise<{ response: Response; rawText: string }> {
   throwIfAbortedSafe(signal);
@@ -79,8 +83,9 @@ export async function fetchBoundedText(
     throwIfAbortedSafe(signal);
     if (performance.now() >= deadlineMs) throw new Error("deadline_exceeded");
     const response = await fetchImpl(url, { ...init, signal: controller.signal });
-    if (response.status === skipBodyStatus) {
-      try { await response.body?.cancel(); } catch { /* no diagnostic echo */ }
+    if (skipBodyStatuses?.includes(response.status)) {
+      // A refused request stays refused even if the body is broken or stalls.
+      try { void response.body?.cancel().catch(() => {}); } catch { /* no diagnostic echo */ }
       return { response, rawText: "" };
     }
     const rawText = await readBoundedText(response, maxBytes, () => controller.abort(), { signal: controller.signal, deadlineMs });

@@ -100,6 +100,7 @@ async function firecrawlFallback(
   signal: AbortSignal | undefined,
   reason: string,
   deadlineMs: number,
+  timing: { fallbackStarted: boolean },
 ): Promise<StealthFetchResult> {
   const result = await firecrawlKeylessScrape({
     url: params.url,
@@ -107,7 +108,12 @@ async function firecrawlFallback(
     noCache: params.noCache,
     timeoutSeconds: Math.min(cfg.sidecarTimeoutSeconds, 60),
     signal,
-    fetchImpl: deps.firecrawlFetchImpl,
+    fetchImpl: (input, init) => {
+      throwIfAbortedSafe(signal);
+      if (deadlineMs - performance.now() < 1_000) throw new Error("deadline_exceeded");
+      timing.fallbackStarted = true;
+      return (deps.firecrawlFetchImpl ?? fetch)(input, init);
+    },
     endpoint: deps.firecrawlEndpoint,
   }, deadlineMs);
   // Firecrawl без ключа отдаёт 200 и на странице капчи — такой «успех» откатом не считается.
@@ -196,10 +202,10 @@ async function fetchPage(
     if (!cfg.firecrawlFallback || deadlineMs - performance.now() < 1_000) throw failure;
 
     try {
-      timing.fallbackStarted = true;
-      return await firecrawlFallback(params, cfg, deps, signal, fallbackReason(failure), deadlineMs);
+      return await firecrawlFallback(params, cfg, deps, signal, fallbackReason(failure), deadlineMs, timing);
     } catch (fallbackErr) {
       throwIfAbortedSafe(signal);
+      if (!timing.fallbackStarted) throw failure;
       if (failure instanceof SidecarBlockedError) {
         throw new SidecarBlockedError(failure, fallbackErr instanceof FirecrawlChallengeError ? fallbackErr : "firecrawl_failed");
       }

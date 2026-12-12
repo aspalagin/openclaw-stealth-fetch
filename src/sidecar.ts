@@ -118,7 +118,9 @@ async function fetchWithDeadline(
   signal?: AbortSignal,
 ): Promise<{ response: Response; rawText: string }> {
   try {
-    return await fetchBoundedText(fetchImpl, url, init, { maxBytes: MAX_RESPONSE_BYTES, deadlineMs, signal, skipBodyStatus: 503 });
+    return await fetchBoundedText(fetchImpl, url, init, {
+      maxBytes: MAX_RESPONSE_BYTES, deadlineMs, signal, skipBodyStatuses: [400, 403, 503],
+    });
   } catch (err) {
     throwIfAbortedSafe(signal);
     throw new SidecarUnavailableError(err instanceof ResponseLimitError ? "sidecar response_body_too_large" : "sidecar transport_failed");
@@ -171,7 +173,8 @@ export async function sidecarFetch(
   for (let attempt = 0; ; attempt += 1) {
     throwIfAbortedSafe(options.signal);
     // The sidecar accepts timeoutSeconds >= 1. Never restart its full budget.
-    const remaining = Math.floor((deadlineMs - performance.now()) / 1000);
+    // The local API accepts fractional seconds. Don't lose a full second to setup jitter.
+    const remaining = (deadlineMs - performance.now()) / 1000;
     if (remaining < 1) throw new SidecarUnavailableError("sidecar deadline_exceeded");
     const body = JSON.stringify(remaining < timeoutSeconds ? { ...request, timeoutSeconds: remaining } : request);
     const { response, rawText } = await fetchWithDeadline(

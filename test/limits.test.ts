@@ -53,6 +53,37 @@ const busy = () => new Response(null, { status: 503 });
 const blocked = () => Response.json({ ok: false });
 const success = () => Response.json({ success: true, data: { markdown: "Ordinary article" } });
 
+it.each([400, 403])("preserves refusal %i without reading the body or contacting a reader", async (status) => {
+  const firecrawlFetchImpl = vi.fn(async () => success());
+  const expected = status === 400 ? /rejected the URL/ : /SSRF policy/;
+  const cancel = vi.fn(() => new Promise<void>(() => {}));
+  for (const body of [
+    new ReadableStream<Uint8Array>({ start(c) { c.error(new Error("unreadable")); } }),
+    new ReadableStream<Uint8Array>({ cancel }),
+  ]) {
+    const fetchImpl = async () => new Response(body, { status });
+    await expect(runStealthFetch(params, config, { fetchImpl, firecrawlFetchImpl })).rejects.toThrow(expected);
+  }
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(firecrawlFetchImpl).not.toHaveBeenCalled();
+});
+
+it("lets pending cancellation run during a burst of empty chunks", async () => {
+  const controller = new AbortController();
+  let reads = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      if (++reads === 1) setImmediate(() => controller.abort());
+      if (reads > 2048) c.close(); else c.enqueue(new Uint8Array(0));
+    },
+  });
+  const pending = readBoundedText(new Response(body), 1024, undefined, {
+    signal: controller.signal, deadlineMs: performance.now() + 5_000,
+  });
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  expect(reads).toBeLessThan(2048);
+});
+
 describe("one monotonic client deadline", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
@@ -61,6 +92,21 @@ describe("one monotonic client deadline", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it("checks remaining time again at dispatch before counting an external attempt", async () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const fallback = vi.fn(async () => success());
+    try {
+      await expect(runStealthFetch(params, config, {
+        logger, firecrawlFetchImpl: fallback,
+        fetchImpl: async () => { now.mockReturnValue(19_000); throw new Error("offline"); },
+        get firecrawlEndpoint() { now.mockReturnValue(19_001); return undefined; },
+      })).rejects.toMatchObject({ name: "SidecarUnavailableError" });
+      expect(fallback).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining("fallback=failed"));
+    } finally { now.mockRestore(); }
   });
 
   it("keeps full ordinary server limits inside the single grace period", async () => {
