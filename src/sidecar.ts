@@ -1,5 +1,3 @@
-import { diagnosticLabel, diagnosticReason, abortError } from "./diagnostics.js";
-import { readBoundedText, ResponseLimitError } from "./streams.js";
 /**
  * HTTP-клиент сайдкара stealth-fetch (POST /fetch, GET /health).
  *
@@ -9,11 +7,13 @@ import { readBoundedText, ResponseLimitError } from "./streams.js";
  *  - SidecarUnavailableError   — ECONNREFUSED/таймаут/5xx/503 busy после повторов/битый JSON → кандидат на откат;
  *  - SidecarRequestError       — 400 (невалидный URL), без отката;
  *  - SsrFBlockedError          — 403 (SSRF-блок сайдкара), без отката;
- *  - abort reason              — внешний AbortSignal сработал.
+ *  - AbortError               — внешний AbortSignal сработал; исходную причину не раскрываем.
  */
 
 import { SsrFBlockedError } from "openclaw/plugin-sdk/ssrf-runtime";
-import type { FetchLike, PluginLogger, SidecarFetchBlocked, SidecarFetchOk, SidecarFetchRequest, SidecarHealth, SidecarLayer } from "./types.js";
+import { abortError, diagnosticLabel, diagnosticReason, throwIfAbortedSafe } from "./diagnostics.js";
+import { readBoundedText, ResponseLimitError } from "./streams.js";
+import type { FetchLike, PluginLogger, SidecarFetchOk, SidecarFetchRequest, SidecarHealth, SidecarLayer } from "./types.js";
 
 export const DEFAULT_BUSY_RETRIES = 2;
 export const DEFAULT_BUSY_RETRY_DELAY_MS = 3_000;
@@ -22,13 +22,20 @@ export const DEFAULT_CLIENT_TIMEOUT_GRACE_MS = 15_000;
 export const DEFAULT_REQUEST_TIMEOUT_SECONDS = 90;
 /** Ответ сайдкара читаем целиком, но ограничиваем на случай ошибки в нём. */
 const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
-const ERROR_DETAIL_MAX_CHARS = 600;
 
 export class SidecarUnavailableError extends Error {
-  constructor(message: string, options?: { cause?: unknown }) {
+  constructor(message: string) {
     super(message);
     this.name = "SidecarUnavailableError";
   }
+}
+
+/** Из ответа с ok:false не переносим в ошибку URL, тексты и произвольные поля. */
+interface BlockDetails {
+  protection?: unknown;
+  layers?: unknown;
+  status?: unknown;
+  tookMs?: unknown;
 }
 
 export class SidecarBlockedError extends Error {
@@ -36,10 +43,9 @@ export class SidecarBlockedError extends Error {
   readonly detail: string;
   readonly layers: SidecarLayer[];
   readonly status?: number;
-  readonly finalUrl?: string;
   readonly tookMs?: number;
-  constructor(payload: SidecarFetchBlocked, fallback?: { protection: string; reason: string } | "firecrawl_failed") {
-    const protection = cleanLabel(payload.protection) || "unknown";
+  constructor(payload: BlockDetails, fallback?: { protection: string; reason: string } | "firecrawl_failed") {
+    const protection = diagnosticLabel(payload.protection);
     let detail = "cascade_exhausted";
     if (fallback === "firecrawl_failed") detail += "; Firecrawl fallback failed";
     else if (fallback) detail += "; Firecrawl fallback returned a challenge page (" + diagnosticLabel(fallback.protection) + "; " + diagnosticReason(fallback.reason) + ")";
@@ -49,7 +55,6 @@ export class SidecarBlockedError extends Error {
     this.detail = detail;
     this.layers = safeLayers(payload.layers);
     this.status = typeof payload.status === "number" ? payload.status : undefined;
-    this.finalUrl = undefined;
     this.tookMs = typeof payload.tookMs === "number" ? payload.tookMs : undefined;
   }
 }
@@ -73,21 +78,23 @@ export interface SidecarClientOptions {
   clientTimeoutGraceMs?: number;
 }
 
-export function errorMessage(_err: unknown): string { return "transport_failed"; }
-export function abortReason(_signal: AbortSignal): Error { return abortError(); }
-function cleanLabel(value: unknown): string { return diagnosticLabel(value); }
 function safeLayers(value: unknown): SidecarLayer[] {
-  return Array.isArray(value) ? value.flatMap((item) => {
-    if (!item || typeof item !== "object") return [];
-    return [{ method: cleanLabel(item.method), egress: cleanLabel(item.egress), result: cleanLabel(item.result),
-      ...(typeof item.tookMs === "number" && Number.isFinite(item.tookMs) ? { tookMs: item.tookMs } : {}) }];
-  }) : [];
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+    return [{
+      method: diagnosticLabel(item.method),
+      egress: diagnosticLabel(item.egress),
+      result: diagnosticLabel(item.result),
+      ...(typeof item.tookMs === "number" && Number.isFinite(item.tookMs) ? { tookMs: item.tookMs } : {}),
+    }];
+  });
 }
 
 export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      reject(abortReason(signal));
+      reject(abortError());
       return;
     }
     const timer = setTimeout(() => {
@@ -96,7 +103,7 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     }, ms);
     function onAbort() {
       clearTimeout(timer);
-      reject(abortReason(signal as AbortSignal));
+      reject(abortError());
     }
     signal?.addEventListener("abort", onAbort, { once: true });
   });
@@ -110,14 +117,11 @@ async function fetchWithDeadline(
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<{ response: Response; rawText: string }> {
+  throwIfAbortedSafe(signal);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error(`sidecar did not answer within ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
-  const onAbort = () => controller.abort(signal ? abortReason(signal) : new Error("aborted"));
-  if (signal?.aborted) {
-    onAbort();
-  } else {
-    signal?.addEventListener("abort", onAbort, { once: true });
-  }
+  const onAbort = () => controller.abort(abortError());
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const response = await fetchImpl(url, { ...init, signal: controller.signal });
     if (response.status === 503) {
@@ -127,7 +131,7 @@ async function fetchWithDeadline(
     const rawText = await readBoundedText(response, MAX_RESPONSE_BYTES, () => controller.abort());
     return { response, rawText };
   } catch (err) {
-    if (signal?.aborted) throw abortError();
+    throwIfAbortedSafe(signal);
     throw new SidecarUnavailableError(err instanceof ResponseLimitError ? "sidecar response_body_too_large" : "sidecar transport_failed");
   } finally {
     clearTimeout(timer);
@@ -137,22 +141,6 @@ async function fetchWithDeadline(
 
 function normalizeOk(payload: Record<string, unknown>, request: SidecarFetchRequest): SidecarFetchOk {
   const text = typeof payload.text === "string" ? payload.text : "";
-  const layers = Array.isArray(payload.layers)
-    ? (payload.layers as unknown[]).flatMap((layer) => {
-        if (!layer || typeof layer !== "object") {
-          return [];
-        }
-        const record = layer as Record<string, unknown>;
-        return [
-          {
-            method: cleanLabel(record.method) || "?",
-            egress: cleanLabel(record.egress) || "?",
-            result: cleanLabel(record.result) || "?",
-            ...(typeof record.tookMs === "number" ? { tookMs: record.tookMs } : {}),
-          } satisfies SidecarLayer,
-        ];
-      })
-    : [];
   return {
     ok: true,
     url: typeof payload.url === "string" ? payload.url : request.url,
@@ -160,15 +148,15 @@ function normalizeOk(payload: Record<string, unknown>, request: SidecarFetchRequ
     status: typeof payload.status === "number" && Number.isFinite(payload.status) ? Math.floor(payload.status) : 200,
     ...(typeof payload.title === "string" && payload.title ? { title: payload.title } : {}),
     ...(typeof payload.contentType === "string" && payload.contentType ? { contentType: payload.contentType } : {}),
-    method: cleanLabel(payload.method) || request.method,
-    egress: cleanLabel(payload.egress) || request.egress,
+    method: diagnosticLabel(payload.method),
+    egress: diagnosticLabel(payload.egress),
     ...(typeof payload.extractor === "string" && payload.extractor ? { extractor: payload.extractor } : {}),
     text,
     rawLength: typeof payload.rawLength === "number" && Number.isFinite(payload.rawLength) ? Math.max(0, Math.floor(payload.rawLength)) : text.length,
     truncated: payload.truncated === true,
     tookMs: typeof payload.tookMs === "number" && Number.isFinite(payload.tookMs) ? Math.max(0, Math.floor(payload.tookMs)) : 0,
     ...(typeof payload.cached === "boolean" ? { cached: payload.cached } : {}),
-    layers,
+    layers: safeLayers(payload.layers),
   };
 }
 
@@ -183,31 +171,19 @@ export async function sidecarFetch(request: SidecarFetchRequest, options: Sideca
   const body = JSON.stringify(request);
 
   for (let attempt = 0; ; attempt += 1) {
-    if (options.signal?.aborted) {
-      throw abortReason(options.signal);
-    }
-    let response: Response;
-    let rawText: string;
-    try {
-      ({ response, rawText } = await fetchWithDeadline(
-        fetchImpl,
-        endpoint,
-        {
-          method: "POST",
-          redirect: "error",
-          headers: { "content-type": "application/json", accept: "application/json" },
-          body,
-        },
-        timeoutMs,
-        options.signal,
-      ));
-    } catch (err) {
-      if (options.signal?.aborted) {
-        throw abortReason(options.signal);
-      }
-      if (err instanceof SidecarUnavailableError) throw err;
-      throw new SidecarUnavailableError("sidecar transport_failed");
-    }
+    const { response, rawText } = await fetchWithDeadline(
+      fetchImpl,
+      endpoint,
+      {
+        method: "POST",
+        redirect: "error",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body,
+      },
+      timeoutMs,
+      options.signal,
+    );
+    throwIfAbortedSafe(options.signal);
 
     if (response.status === 503) {
       if (attempt < busyRetries) {
@@ -218,9 +194,6 @@ export async function sidecarFetch(request: SidecarFetchRequest, options: Sideca
       throw new SidecarUnavailableError(`sidecar: busy (503) after ${busyRetries + 1} attempts`);
     }
 
-    if (options.signal?.aborted) {
-      throw abortReason(options.signal);
-    }
     let payload: Record<string, unknown> | undefined;
     try {
       const parsed: unknown = JSON.parse(rawText);
@@ -246,16 +219,7 @@ export async function sidecarFetch(request: SidecarFetchRequest, options: Sideca
       return normalizeOk(payload, request);
     }
     if (payload.ok === false) {
-      throw new SidecarBlockedError({
-        ok: false,
-        url: typeof payload.url === "string" ? payload.url : request.url,
-        finalUrl: typeof payload.finalUrl === "string" ? payload.finalUrl : undefined,
-        status: typeof payload.status === "number" ? payload.status : undefined,
-        protection: typeof payload.protection === "string" ? payload.protection : undefined,
-        error: typeof payload.error === "string" ? payload.error : undefined,
-        layers: Array.isArray(payload.layers) ? (payload.layers as SidecarLayer[]) : [],
-        tookMs: typeof payload.tookMs === "number" ? payload.tookMs : undefined,
-      });
+      throw new SidecarBlockedError(payload);
     }
     throw new SidecarUnavailableError(`sidecar: unexpected payload (no "ok" field)`);
   }
@@ -265,17 +229,10 @@ export async function sidecarFetch(request: SidecarFetchRequest, options: Sideca
 export async function sidecarHealth(options: Omit<SidecarClientOptions, "busyRetries" | "busyRetryDelayMs">): Promise<SidecarHealth> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const endpoint = `${options.baseUrl}/health`;
-  let response: Response;
-  let text: string;
-  try {
-    ({ response, rawText: text } = await fetchWithDeadline(fetchImpl, endpoint, { method: "GET", redirect: "error", headers: { accept: "application/json" } }, 5_000, options.signal));
-  } catch (err) {
-    if (options.signal?.aborted) {
-      throw abortReason(options.signal);
-    }
-    if (err instanceof SidecarUnavailableError) throw err;
-    throw new SidecarUnavailableError("sidecar transport_failed");
-  }
+  const { response, rawText: text } = await fetchWithDeadline(
+    fetchImpl, endpoint, { method: "GET", redirect: "error", headers: { accept: "application/json" } }, 5_000, options.signal,
+  );
+  throwIfAbortedSafe(options.signal);
   if (!response.ok) {
     throw new SidecarUnavailableError(`sidecar: HTTP ${response.status}`);
   }

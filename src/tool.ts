@@ -120,7 +120,7 @@ export function createFetchStealthTool(deps: ToolDeps = {}): AnyAgentTool {
       const maxChars = readMaxChars(params) ?? resolveToolDefaultMaxChars(config);
 
       const result = await runStealthFetch(
-        { url, extractMode, maxChars, egress, method, noCache },
+        { source: TOOL_NAME, url, extractMode, maxChars, egress, method, noCache },
         cfg,
         { ...deps, logger },
         signal,

@@ -1,6 +1,6 @@
 {
   "name": "@aspalagin/openclaw-stealth-fetch",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "OpenClaw web_fetch provider and fetch_stealth tool with a local HTTP/browser cascade and optional external reader fallbacks.",
   "keywords": [
     "openclaw",

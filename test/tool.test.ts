@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { PLUGIN_VERSION } from "../src/config.js";
 import { createFetchStealthTool, FETCH_STEALTH_PARAMETERS } from "../src/tool.js";
 import { fakeFirecrawl, okPayload, openclawConfig, sendJson, startFakeSidecar, type FakeSidecar } from "./helpers.js";
 
@@ -71,7 +72,7 @@ describe("fetch_stealth", () => {
       egress: "direct",
       extractor: "stealth:camoufox:direct",
       extractMode: "text",
-      summary: "runtime=v0.1.2 method=camoufox egress=direct status=200",
+      summary: "runtime=v" + PLUGIN_VERSION + " method=camoufox egress=direct status=200",
       externalContent: { untrusted: true, source: "web_fetch", provider: "openclaw-stealth-fetch", wrapped: true },
       rawLength: 12,
       truncated: false,

@@ -118,8 +118,13 @@ class Cascade:
         layers: list[dict[str, Any]] = []
 
         key = hashlib.sha1(f"{url}|{mode}|{egress_req}|{method_req}".encode()).hexdigest()
+        # Успех (включая thin) уже обрезан; отказы общие. Старый смешанный ключ не читаем.
+        ok_key = f"{key}:ok:{max_chars}"
+        failure_key = f"{key}:failure"
         if not no_cache:
-            cached = await asyncio.to_thread(self.store.cache_get, key)
+            cached = await asyncio.to_thread(
+                lambda: self.store.cache_get(ok_key) or self.store.cache_get(failure_key)
+            )
             if cached:
                 cached = dict(cached)
                 cached["cached"] = True
@@ -206,7 +211,7 @@ class Cascade:
                         await asyncio.to_thread(self.store.pref_set, host, method, egress, float(self.cfg["memory"]["prefer_hours"]))
                     await asyncio.to_thread(self.store.block_clear, host, method, egress)
                 if not no_cache:
-                    await asyncio.to_thread(self.store.cache_put, key, out, float(self.cfg["cache"]["ttl_ok_seconds"]))
+                    await asyncio.to_thread(self.store.cache_put, ok_key, out, float(self.cfg["cache"]["ttl_ok_seconds"]))
                 self._count(f"ok:{method}:{egress}")
                 return 200, out
             if res.verdict is not None and res.verdict.kind == "block":
@@ -226,7 +231,7 @@ class Cascade:
             out = await self._success(thin_best, url, mode, max_chars, layers, t0)
             out["thin"] = True
             if not no_cache:
-                await asyncio.to_thread(self.store.cache_put, key, out, float(self.cfg["cache"]["ttl_block_seconds"]))
+                await asyncio.to_thread(self.store.cache_put, ok_key, out, float(self.cfg["cache"]["ttl_block_seconds"]))
             self._count(f"thin:{thin_best.method}:{egress}")
             return 200, out
 
@@ -254,7 +259,7 @@ class Cascade:
         out = {"ok": False, "url": url, "finalUrl": final, "status": status, "protection": prot, "error": "cascade_exhausted",
                "layers": layers, "tookMs": took, "cached": False}
         if not no_cache:
-            await asyncio.to_thread(self.store.cache_put, key, out, float(self.cfg["cache"]["ttl_block_seconds"]))
+            await asyncio.to_thread(self.store.cache_put, failure_key, out, float(self.cfg["cache"]["ttl_block_seconds"]))
         self._count(f"fail:{prot}")
         return 200, out
 

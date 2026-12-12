@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { lstatSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import plugin, { PLUGIN_VERSION } from "@aspalagin/openclaw-stealth-fetch";
-assert.equal(PLUGIN_VERSION, "0.1.2");
+const root = "node_modules/@aspalagin/openclaw-stealth-fetch";
+assert.equal(PLUGIN_VERSION, JSON.parse(readFileSync(root + "/package.json", "utf8")).version);
+assert.equal(PLUGIN_VERSION, JSON.parse(readFileSync(root + "/openclaw.plugin.json", "utf8")).version);
 assert.equal(lstatSync("node_modules/openclaw").isSymbolicLink(), false);
 assert.equal(lstatSync("node_modules/@aspalagin/openclaw-stealth-fetch").isSymbolicLink(), false);
 let provider;

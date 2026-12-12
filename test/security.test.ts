@@ -7,6 +7,7 @@ import { createFetchStealthTool } from "../src/tool.js";
 import { createStealthWebFetchProvider } from "../src/provider.js";
 import { sidecarHealth } from "../src/sidecar.js";
 import { resolvePluginConfig } from "../src/config.js";
+import { runStealthFetch } from "../src/stealth.js";
 import { startFakeSidecar, okPayload, openclawConfig } from "./helpers.js";
 
 const MARKER = "SYNTHETIC_DIAGNOSTIC_SENTINEL";
@@ -53,6 +54,68 @@ describe("provider default routing", () => {
 });
 
 describe("diagnostic minimization", () => {
+  it("keeps direct API calls compatible and never logs arbitrary source values", async () => {
+    const logs: string[] = [];
+    const deps = {
+      logger: { info: (s: string) => logs.push(s), warn: (s: string) => logs.push(s), error: (s: string) => logs.push(s) },
+      fetchImpl: async () => json(okPayload()),
+    };
+    const input = { url: signed, extractMode: "text" } as const;
+    await runStealthFetch(input, resolvePluginConfig(), deps);
+    await runStealthFetch({ ...input, source: MARKER as never }, resolvePluginConfig(), deps);
+    expect(logs).toHaveLength(2);
+    for (const line of logs) {
+      expect(line).toContain("source=api outcome=ok");
+      expect(line).not.toContain(MARKER);
+    }
+  });
+  it("reports non-2xx content separately and does not retry it", async () => {
+    const logs: string[] = [];
+    const tool = createFetchStealthTool({
+      logger: { info: (s) => logs.push(s), warn: (s) => logs.push(s), error: (s) => logs.push(s) },
+      fetchImpl: async () => json(okPayload({ status: 404, url: signed, finalUrl: signed })),
+    });
+    const result = await tool.execute("test", { url: signed });
+    expect(result.details).toMatchObject({ status: 404 });
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain("source=fetch_stealth outcome=http_error stealth:http:direct status=404");
+    expect(logs[0]).not.toContain(MARKER);
+  });
+  it("propagates noCache and redacts cancellation even when the external reader returns late", async () => {
+    const logs: string[] = [];
+    const controller = new AbortController();
+    const calls: unknown[] = [];
+    const tool = createFetchStealthTool({
+      pluginConfig: { firecrawlFallback: true },
+      logger: { info: (s) => logs.push(s), warn: (s) => logs.push(s), error: (s) => logs.push(s) },
+      fetchImpl: async () => json({ ok: false, protection: "unknown" }),
+      firecrawlFetchImpl: async (_input, init) => {
+        calls.push(JSON.parse(String(init?.body)));
+        controller.abort(new Error(MARKER));
+        return json({ success: true, data: { markdown: "Too late" } });
+      },
+    });
+    const err = await capture(() => tool.execute("test", { url: signed, noCache: true }, controller.signal));
+    expect(err.name).toBe("AbortError");
+    expect(calls).toMatchObject([{ maxAge: 0, storeInCache: false }]);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain("source=fetch_stealth outcome=aborted");
+    expect(safeError(err) + logs.join(" ")).not.toContain(MARKER);
+  });
+  it("keeps known layer labels but strips unexpected suffixes on success and failure", async () => {
+    const layers = [
+      { method: "http", egress: "direct", result: "blocked:qrator" },
+      { method: "http", egress: "direct", result: "blocked:qrator::" + MARKER },
+    ];
+    const tool = createFetchStealthTool({ fetchImpl: async () => json(okPayload({ layers })) });
+    const { details } = await tool.execute("test", { url: signed });
+    const expected = [layers[0], { ...layers[1], result: "unknown" }];
+    expect(details).toMatchObject({ layers: expected });
+    const blocked = createFetchStealthTool({ fetchImpl: async () => json({ ok: false, layers }) });
+    const error = await capture(() => blocked.execute("test", { url: signed }));
+    expect(error).toMatchObject({ layers: expected });
+    expect(safeError(error)).not.toContain(MARKER);
+  });
   it("challenge reasons never repeat URL/title/body fragments", () => {
     for (const candidate of [{ finalUrl: signed.replace("/private", "/showcaptcha") }, { title: "Just a moment " + MARKER }, { text: "smartcaptcha " + MARKER }]) {
       const detection = detectChallengePage(candidate)!;
@@ -85,6 +148,8 @@ describe("diagnostic minimization", () => {
     });
     const error = await capture(() => tool.execute("test", { url: signed }));
     expect(safeError(error) + logs.join("\n")).not.toContain(MARKER);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain("fallback=failed");
     expect(error.message).toContain("challenge page");
   });
   it("keeps intentional content/URL metadata but not diagnostic summary or warning", async () => {

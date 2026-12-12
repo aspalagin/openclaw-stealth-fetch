@@ -55,18 +55,6 @@ export interface SidecarFetchOk {
   layers: SidecarLayer[];
 }
 
-/** 200 {"ok":false,…} — каскад не пробил защиту. */
-export interface SidecarFetchBlocked {
-  ok: false;
-  url: string;
-  finalUrl?: string;
-  status?: number;
-  protection?: string;
-  error?: string;
-  layers: SidecarLayer[];
-  tookMs?: number;
-}
-
 export interface SidecarHealth {
   ok: boolean;
   version?: string;
