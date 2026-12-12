@@ -10,7 +10,7 @@ This is not a universal CAPTCHA bypass or a search API replacement. Challenge pa
 - Node 24.16+ on the 24 line, or 26.1+; development/CI use 26.12.1.
 - Python 3.12+ and Linux for the sidecar; the pinned lock is tested on Python 3.12.3.
 
-After publication:
+Current stable installation (the development branch may be ahead):
 
 ~~~sh
 openclaw plugins install @aspalagin/openclaw-stealth-fetch@0.1.3
@@ -38,6 +38,16 @@ Direct HTTP/Jina responses have an 8,000,000-byte hard decoded-body cap (the Pyt
 - Error/warning/log/summary fields use fixed diagnostic codes or known labels, not raw provider messages, URL fragments or challenge text. Successful article content, titles and source URL metadata are intentionally preserved. Treat them as untrusted and potentially sensitive content.
 
 The sidecar has no authentication and enforces loopback bind. It persists fetched content, cookies and profiles; protect that state. HTTPS verification is not disabled. This package is not a complete sandbox for hostile browser workloads or a substitute for controlling local users and host networking.
+
+## Request lifecycle
+
+Both entry points run the same request preparation and fetch code. Deployment-specific settings belong in the OpenClaw plugin configuration and the local sidecar configuration, not in a fork of the TypeScript adapters. A live configuration entry replaces the registration snapshot; settings from two profiles are never merged. The provider passes plain text to OpenClaw for wrapping. The explicit tool validates its own options and wraps untrusted content itself.
+
+The provider receives a URL, not an already downloaded page. Depending on the host version and response type, OpenClaw may try a direct request before calling the provider, even with Readability disabled. The plugin cannot reuse that body. Do not automatically call both tools for the same URL. Keep the host's network policy and tool permissions in place.
+
+The plugin shares one network deadline across sidecar attempts, busy waits and optional Firecrawl fallback: at most 110 seconds of configured sidecar time plus one 15-second client grace period (105 seconds by default, 125 seconds maximum). Cancellation can end the call earlier. There is no new fallback budget after expiration. The deadline does not cover work outside the plugin or synchronous processing after reading the response.
+
+The UTF-8 reader uses up to 64 KiB of staging space per response. This is not a bound on total process memory: transport chunks, decoded text and parsed JSON also consume memory. The response byte caps are unchanged.
 
 ## Cache and diagnostics
 

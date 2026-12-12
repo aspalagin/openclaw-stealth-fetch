@@ -26,6 +26,28 @@ function entries(pluginConfig: Record<string, unknown> = {}) {
 }
 
 describe("контракт fetch_stealth и web_fetch", () => {
+  it("не наследует внешний сервис при смене локального профиля на стандартный", async () => {
+    const calls: string[] = [];
+    const fetchImpl = vi.fn(async (input: unknown) => {
+      calls.push(String(input));
+      return Response.json({ ok: false, protection: "unknown", layers: [] });
+    });
+    const firecrawlFetchImpl = vi.fn(async () => Response.json({ success: true, data: { markdown: "Example article" } }));
+    const deps = { pluginConfig: { sidecar: { baseUrl: "http://127.0.0.1:18802" }, firecrawlFallback: true },
+      fetchImpl, firecrawlFetchImpl };
+    const ctx: WebFetchProviderContext = {};
+    const provider = createStealthWebFetchProvider(deps).createTool(ctx)!;
+    const tool = createFetchStealthTool({ ...deps, resolveConfig: () => ctx.config });
+    await provider.execute({ url });
+    await tool.execute("first", { url });
+    expect(firecrawlFetchImpl).toHaveBeenCalledTimes(2);
+    ctx.config = openclawConfig({});
+    await expect(provider.execute({ url })).rejects.toThrow("cascade_exhausted");
+    await expect(tool.execute("second", { url })).rejects.toThrow("cascade_exhausted");
+    expect(firecrawlFetchImpl).toHaveBeenCalledTimes(2);
+    expect(calls).toEqual([18802, 18802, 18801, 18801].map((port) => "http://127.0.0.1:" + port + "/fetch"));
+  });
+
   it("обновляет конфиг на каждом вызове, не смешивая живую запись со снимком", async () => {
     const { tool, provider, requests, ctx, getRuntimeConfig } = entries({ defaultEgress: "direct", sidecar: { timeoutSeconds: 30 } });
     await tool.execute("t", { url });

@@ -11,7 +11,7 @@ import { EGRESS_VALUES, type Egress } from "./types.js";
 
 export const PLUGIN_ID = "openclaw-stealth-fetch";
 /** Держать в синхроне с package.json / openclaw.plugin.json. Версию реально исполняемого пути подтверждает лог вызова, не регистрации. */
-export const PLUGIN_VERSION = "0.1.3";
+export const PLUGIN_VERSION = "0.2.0";
 export const PROVIDER_ID = "stealth";
 export const TOOL_NAME = "fetch_stealth";
 
