@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import plugin from "../index.js";
+import plugin, { PLUGIN_VERSION } from "../index.js";
 
 describe("plugin entry", () => {
   it("регистрирует провайдер stealth и инструмент fetch_stealth", () => {
@@ -25,7 +25,8 @@ describe("plugin entry", () => {
     expect(typeof factory).toBe("function");
     expect(factory({ config: api.config }).name).toBe("fetch_stealth");
     expect(logs.join("\n")).toContain("mode=full");
-    expect(logs.join("\n")).toMatch(/v0\.1\.2 .*registered;.*timeout=90s egress=auto firecrawlFallback=false/);
+    const registration = logs.find((line) => line.includes("v" + PLUGIN_VERSION + " "));
+    expect(registration).toMatch(/registered;.*timeout=90s egress=auto firecrawlFallback=false/);
   });
 
   it("невалидный конфиг логируется, но регистрация не падает", () => {
