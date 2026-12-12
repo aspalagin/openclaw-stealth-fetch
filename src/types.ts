@@ -11,12 +11,13 @@ export interface PluginLogger {
   debug?(message: string): void;
 }
 
-export type Egress = "auto" | "ru" | "direct";
-export type StealthMethod = "auto" | "http" | "chrome" | "camoufox" | "jina";
-export type ExtractMode = "markdown" | "text";
+export const EGRESS_VALUES = ["auto", "ru", "direct"] as const;
+export const METHOD_VALUES = ["auto", "http", "chrome", "camoufox", "jina"] as const;
+export const EXTRACT_MODE_VALUES = ["markdown", "text"] as const;
 
-export const EGRESS_VALUES: readonly Egress[] = ["auto", "ru", "direct"];
-export const METHOD_VALUES: readonly StealthMethod[] = ["auto", "http", "chrome", "camoufox", "jina"];
+export type Egress = (typeof EGRESS_VALUES)[number];
+export type StealthMethod = (typeof METHOD_VALUES)[number];
+export type ExtractMode = (typeof EXTRACT_MODE_VALUES)[number];
 
 /** Тело POST /fetch сайдкара (контракт зафиксирован 31.10.2026). */
 export interface SidecarFetchRequest {

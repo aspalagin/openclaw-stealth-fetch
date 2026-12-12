@@ -3,7 +3,7 @@
  */
 import { markdownToText } from "openclaw/plugin-sdk/provider-web-fetch";
 import { abortError, throwIfAbortedSafe } from "./diagnostics.js";
-import { readBoundedText, ResponseLimitError } from "./streams.js";
+import { fetchBoundedText, ResponseLimitError } from "./streams.js";
 import type { ExtractMode, FetchLike } from "./types.js";
 
 export const FIRECRAWL_SCRAPE_URL = "https://api.firecrawl.dev/v2/scrape";
@@ -45,29 +45,28 @@ function normalizeResultUrl(value: unknown): string | undefined {
   try { const url = new URL(value); return ["http:", "https:"].includes(url.protocol) ? url.href : undefined; }
   catch { return undefined; }
 }
-export async function firecrawlKeylessScrape(params: FirecrawlKeylessParams): Promise<FirecrawlKeylessResult> {
+export async function firecrawlKeylessScrape(
+  params: FirecrawlKeylessParams,
+  deadlineMs?: number,
+): Promise<FirecrawlKeylessResult> {
   throwIfAbortedSafe(params.signal);
   const fetchImpl = params.fetchImpl ?? fetch;
   const timeoutSeconds = params.timeoutSeconds && params.timeoutSeconds > 0 ? Math.floor(params.timeoutSeconds) : FIRECRAWL_DEFAULT_TIMEOUT_SECONDS;
-  const startedAt = Date.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), (timeoutSeconds + 10) * 1000);
-  const onAbort = () => controller.abort();
-  params.signal?.addEventListener("abort", onAbort, { once: true });
+  const startedAt = performance.now();
+  // Neither the provider's timeout nor its 10s client grace extends the caller's deadline.
+  const cutoff = Math.min(deadlineMs ?? Infinity, startedAt + (timeoutSeconds + 10) * 1000);
+  const body = buildFirecrawlScrapeBody(params.url, timeoutSeconds, params.noCache);
+  body.timeout = Math.min(timeoutSeconds * 1000, Math.floor(cutoff - startedAt));
   let response: Response;
   let rawText: string;
   try {
-    response = await fetchImpl(params.endpoint ?? FIRECRAWL_SCRAPE_URL, {
+    ({ response, rawText } = await fetchBoundedText(fetchImpl, params.endpoint ?? FIRECRAWL_SCRAPE_URL, {
       method: "POST", redirect: "error", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(buildFirecrawlScrapeBody(params.url, timeoutSeconds, params.noCache)), signal: controller.signal,
-    });
-    rawText = await readBoundedText(response, FIRECRAWL_MAX_RESPONSE_BYTES, () => controller.abort());
+      body: JSON.stringify(body),
+    }, { maxBytes: FIRECRAWL_MAX_RESPONSE_BYTES, deadlineMs: cutoff, signal: params.signal }));
   } catch (err) {
     if (params.signal?.aborted) throw abortError();
     throw new FirecrawlKeylessError(err instanceof ResponseLimitError ? "Firecrawl response_body_too_large" : "Firecrawl request failed");
-  } finally {
-    clearTimeout(timer);
-    params.signal?.removeEventListener("abort", onAbort);
   }
   throwIfAbortedSafe(params.signal);
   // Never include provider response/statusText/exception snippets in diagnostics.
@@ -87,7 +86,7 @@ export async function firecrawlKeylessScrape(params: FirecrawlKeylessParams): Pr
   return {
     url: params.url, finalUrl: normalizeResultUrl(metadata?.sourceURL) ?? normalizeResultUrl(data.url) ?? params.url,
     status, ...(typeof metadata?.title === "string" && metadata.title ? { title: metadata.title } : {}),
-    text, rawLength: text.length, tookMs: Date.now() - startedAt,
+    text, rawLength: text.length, tookMs: Math.round(performance.now() - startedAt),
     ...(payload.warning ? { warning: "external_provider_warning" } : {}),
   };
 }

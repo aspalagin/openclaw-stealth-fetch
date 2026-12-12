@@ -12,7 +12,7 @@
 
 import { SsrFBlockedError } from "openclaw/plugin-sdk/ssrf-runtime";
 import { abortError, diagnosticLabel, diagnosticReason, throwIfAbortedSafe } from "./diagnostics.js";
-import { readBoundedText, ResponseLimitError } from "./streams.js";
+import { fetchBoundedText, ResponseLimitError } from "./streams.js";
 import type { FetchLike, PluginLogger, SidecarFetchOk, SidecarFetchRequest, SidecarHealth, SidecarLayer } from "./types.js";
 
 export const DEFAULT_BUSY_RETRIES = 2;
@@ -114,28 +114,16 @@ async function fetchWithDeadline(
   fetchImpl: FetchLike,
   url: string,
   init: RequestInit,
-  timeoutMs: number,
+  deadlineMs: number,
   signal?: AbortSignal,
 ): Promise<{ response: Response; rawText: string }> {
-  throwIfAbortedSafe(signal);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error(`sidecar did not answer within ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
-  const onAbort = () => controller.abort(abortError());
-  signal?.addEventListener("abort", onAbort, { once: true });
   try {
-    const response = await fetchImpl(url, { ...init, signal: controller.signal });
-    if (response.status === 503) {
-      try { await response.body?.cancel(); } catch { /* no diagnostic echo */ }
-      return { response, rawText: "" };
-    }
-    const rawText = await readBoundedText(response, MAX_RESPONSE_BYTES, () => controller.abort());
-    return { response, rawText };
+    return await fetchBoundedText(fetchImpl, url, init, {
+      maxBytes: MAX_RESPONSE_BYTES, deadlineMs, signal, skipBodyStatuses: [400, 403, 503],
+    });
   } catch (err) {
     throwIfAbortedSafe(signal);
     throw new SidecarUnavailableError(err instanceof ResponseLimitError ? "sidecar response_body_too_large" : "sidecar transport_failed");
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -160,17 +148,35 @@ function normalizeOk(payload: Record<string, unknown>, request: SidecarFetchRequ
   };
 }
 
+/** Один клиентский запас на весь вызов, а не на каждый повтор. */
+export function sidecarDeadlineMs(
+  timeoutSeconds = DEFAULT_REQUEST_TIMEOUT_SECONDS,
+  graceMs = DEFAULT_CLIENT_TIMEOUT_GRACE_MS,
+  startedAt = performance.now(),
+): number {
+  return startedAt + timeoutSeconds * 1000 + graceMs;
+}
+
 /** POST /fetch с повторами на 503 busy. */
-export async function sidecarFetch(request: SidecarFetchRequest, options: SidecarClientOptions): Promise<SidecarFetchOk> {
+export async function sidecarFetch(
+  request: SidecarFetchRequest,
+  options: SidecarClientOptions,
+  overallDeadlineMs?: number,
+): Promise<SidecarFetchOk> {
+  const deadlineMs = Math.min(overallDeadlineMs ?? Infinity, sidecarDeadlineMs(request.timeoutSeconds, options.clientTimeoutGraceMs));
   const fetchImpl = options.fetchImpl ?? fetch;
   const busyRetries = options.busyRetries ?? DEFAULT_BUSY_RETRIES;
   const busyRetryDelayMs = options.busyRetryDelayMs ?? DEFAULT_BUSY_RETRY_DELAY_MS;
-  const grace = options.clientTimeoutGraceMs ?? DEFAULT_CLIENT_TIMEOUT_GRACE_MS;
-  const timeoutMs = (request.timeoutSeconds ?? DEFAULT_REQUEST_TIMEOUT_SECONDS) * 1000 + grace;
   const endpoint = `${options.baseUrl}/fetch`;
-  const body = JSON.stringify(request);
+  const timeoutSeconds = request.timeoutSeconds ?? DEFAULT_REQUEST_TIMEOUT_SECONDS;
 
   for (let attempt = 0; ; attempt += 1) {
+    throwIfAbortedSafe(options.signal);
+    // The sidecar accepts timeoutSeconds >= 1. Never restart its full budget.
+    // The local API accepts fractional seconds. Don't lose a full second to setup jitter.
+    const remaining = (deadlineMs - performance.now()) / 1000;
+    if (remaining < 1) throw new SidecarUnavailableError("sidecar deadline_exceeded");
+    const body = JSON.stringify(remaining < timeoutSeconds ? { ...request, timeoutSeconds: remaining } : request);
     const { response, rawText } = await fetchWithDeadline(
       fetchImpl,
       endpoint,
@@ -180,7 +186,7 @@ export async function sidecarFetch(request: SidecarFetchRequest, options: Sideca
         headers: { "content-type": "application/json", accept: "application/json" },
         body,
       },
-      timeoutMs,
+      deadlineMs,
       options.signal,
     );
     throwIfAbortedSafe(options.signal);
@@ -188,7 +194,8 @@ export async function sidecarFetch(request: SidecarFetchRequest, options: Sideca
     if (response.status === 503) {
       if (attempt < busyRetries) {
         options.logger?.debug?.(`[stealth-fetch] sidecar busy (503), retry ${attempt + 1}/${busyRetries} in ${busyRetryDelayMs} ms`);
-        await sleep(busyRetryDelayMs, options.signal);
+        const remainingMs = deadlineMs - performance.now();
+        if (remainingMs > 0) await sleep(Math.min(busyRetryDelayMs, Math.ceil(remainingMs)), options.signal);
         continue;
       }
       throw new SidecarUnavailableError(`sidecar: busy (503) after ${busyRetries + 1} attempts`);
@@ -230,7 +237,7 @@ export async function sidecarHealth(options: Omit<SidecarClientOptions, "busyRet
   const fetchImpl = options.fetchImpl ?? fetch;
   const endpoint = `${options.baseUrl}/health`;
   const { response, rawText: text } = await fetchWithDeadline(
-    fetchImpl, endpoint, { method: "GET", redirect: "error", headers: { accept: "application/json" } }, 5_000, options.signal,
+    fetchImpl, endpoint, { method: "GET", redirect: "error", headers: { accept: "application/json" } }, performance.now() + 5_000, options.signal,
   );
   throwIfAbortedSafe(options.signal);
   if (!response.ok) {

@@ -1,4 +1,3 @@
-import { throwIfAbortedSafe } from "./diagnostics.js";
 /**
  * Провайдер web_fetch «stealth».
  *
@@ -9,46 +8,24 @@ import { throwIfAbortedSafe } from "./diagnostics.js";
  */
 
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import { PLUGIN_ID, PROVIDER_ID, StealthConfigError, resolvePluginConfig, type StealthPluginConfig } from "./config.js";
-import { runStealthFetch, silentLogger, type StealthDeps } from "./stealth.js";
-import type { ExtractMode, PluginLogger } from "./types.js";
+import { PLUGIN_ID, PROVIDER_ID, type StealthPluginConfig } from "./config.js";
+import { prepareProviderRequest, resolveRequestConfig, type RequestDeps } from "./request.js";
+import { runStealthFetch } from "./stealth.js";
 
+export type { ProviderExecuteArgs } from "./request.js";
+export type ProviderDeps = RequestDeps;
 export type WebFetchProviderPlugin = Parameters<OpenClawPluginApi["registerWebFetchProvider"]>[0];
 export type WebFetchProviderContext = Parameters<WebFetchProviderPlugin["createTool"]>[0];
 export type WebFetchProviderToolDefinition = NonNullable<ReturnType<WebFetchProviderPlugin["createTool"]>>;
 
 export const STEALTH_CREDENTIAL_PATH = `plugins.entries.${PLUGIN_ID}.config.webFetch.apiKey`;
 
-export interface ProviderDeps extends StealthDeps {
-  /** plugins.entries.<id>.config из register(api); живой ctx.config имеет приоритет. */
-  pluginConfig?: Record<string, unknown>;
-}
-
-export interface ProviderExecuteArgs {
-  url?: unknown;
-  extractMode?: unknown;
-  maxChars?: unknown;
-}
-
-function readExtractMode(value: unknown): ExtractMode {
-  return value === "text" ? "text" : "markdown";
-}
-
-function readPositiveInteger(value: unknown): number | undefined {
-  if (value === undefined || value === null || value === "") {
-    return undefined;
-  }
-  const num = typeof value === "number" ? value : Number(String(value).trim());
-  return Number.isInteger(num) && num > 0 ? num : undefined;
-}
-
 /** Конфиг для текущего вызова: живой конфиг ядра → снимок из register → ошибка конфигурации. */
 export function resolveProviderConfig(ctx: WebFetchProviderContext | undefined, deps: ProviderDeps): StealthPluginConfig {
-  return resolvePluginConfig({ config: ctx?.config, pluginConfig: deps.pluginConfig });
+  return resolveRequestConfig(ctx, { pluginConfig: deps.pluginConfig });
 }
 
 export function createStealthWebFetchProvider(deps: ProviderDeps = {}): WebFetchProviderPlugin {
-  const logger: PluginLogger = deps.logger ?? silentLogger;
   return {
     id: PROVIDER_ID,
     label: "Stealth Fetch",
@@ -71,28 +48,8 @@ export function createStealthWebFetchProvider(deps: ProviderDeps = {}): WebFetch
       parameters: {},
       execute: async (args: Record<string, unknown>, executionContext?: { signal?: AbortSignal }) => {
         const signal = executionContext?.signal;
-        throwIfAbortedSafe(signal);
-        let cfg: StealthPluginConfig;
-        try {
-          cfg = resolveProviderConfig(ctx, deps);
-        } catch (err) {
-          if (err instanceof StealthConfigError) {
-            logger.error(err.message);
-          }
-          throw err;
-        }
-        const extractMode = readExtractMode(args.extractMode);
-        const result = await runStealthFetch(
-          {
-            source: "web_fetch",
-            url: typeof args.url === "string" ? args.url : "",
-            extractMode,
-            maxChars: readPositiveInteger(args.maxChars),
-          },
-          cfg,
-          { ...deps, logger },
-          signal,
-        );
+        const { cfg, params } = prepareProviderRequest(args, ctx, deps, signal);
+        const result = await runStealthFetch(params, cfg, deps, signal);
         return {
           url: result.url,
           finalUrl: result.finalUrl,
@@ -100,7 +57,7 @@ export function createStealthWebFetchProvider(deps: ProviderDeps = {}): WebFetch
           ...(result.title ? { title: result.title } : {}),
           ...(result.contentType ? { contentType: result.contentType } : {}),
           extractor: result.extractor,
-          extractMode,
+          extractMode: params.extractMode,
           text: result.text,
           rawLength: result.rawLength,
           truncated: result.truncated,

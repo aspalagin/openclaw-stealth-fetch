@@ -11,7 +11,7 @@ import { EGRESS_VALUES, type Egress } from "./types.js";
 
 export const PLUGIN_ID = "openclaw-stealth-fetch";
 /** Держать в синхроне с package.json / openclaw.plugin.json. Версию реально исполняемого пути подтверждает лог вызова, не регистрации. */
-export const PLUGIN_VERSION = "0.1.3";
+export const PLUGIN_VERSION = "0.2.0";
 export const PROVIDER_ID = "stealth";
 export const TOOL_NAME = "fetch_stealth";
 
@@ -24,6 +24,7 @@ export const MAX_REQUEST_TIMEOUT_SECONDS = 110;
 export const MIN_SIDECAR_TIMEOUT_SECONDS = 5;
 /** Дефолт maxChars для fetch_stealth, если tools.web.fetch.maxChars не задан. */
 export const DEFAULT_TOOL_MAX_CHARS = 50_000;
+export const MIN_TOOL_MAX_CHARS = 100;
 
 export class StealthConfigError extends Error {
   constructor(message: string) {
@@ -127,10 +128,10 @@ export function resolvePluginConfig(sources: ConfigSources = {}): StealthPluginC
 /** tools.web.fetch.maxChars → дефолт для fetch_stealth (с учётом maxCharsCap, если задан). */
 export function resolveToolDefaultMaxChars(config: unknown): number {
   const fetch = webFetchConfig(config);
-  const configured = typeof fetch?.maxChars === "number" && Number.isFinite(fetch.maxChars) && fetch.maxChars >= 100
+  const configured = typeof fetch?.maxChars === "number" && Number.isFinite(fetch.maxChars) && fetch.maxChars >= MIN_TOOL_MAX_CHARS
     ? Math.floor(fetch.maxChars)
     : DEFAULT_TOOL_MAX_CHARS;
-  const cap = typeof fetch?.maxCharsCap === "number" && Number.isFinite(fetch.maxCharsCap) && fetch.maxCharsCap >= 100
+  const cap = typeof fetch?.maxCharsCap === "number" && Number.isFinite(fetch.maxCharsCap) && fetch.maxCharsCap >= MIN_TOOL_MAX_CHARS
     ? Math.floor(fetch.maxCharsCap)
     : undefined;
   return cap !== undefined ? Math.min(configured, cap) : configured;
