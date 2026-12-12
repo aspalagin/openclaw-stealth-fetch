@@ -47,6 +47,7 @@ class Cascade:
         self.metrics: Counter[str] = Counter()
         self._mlock = threading.Lock()
         self.egress_ru: dict[str, Any] = {"up": False, "ip": None, "checkedAt": None, "error": "not checked"}
+        self._rl_storage_pause = 0.0
         self._egress_checked = 0.0
         self._egress_lock = asyncio.Lock()
         self.started = time.time()
@@ -97,8 +98,10 @@ class Cascade:
         t0 = time.monotonic()
         if req.get("egress") == "ru" or any(self.cfg.get("egress", {}).get("ru", {}).get(k) for k in ("proxy", "browser_proxy")):
             return 400, {"ok": False, "error": "proxy_route_unsupported"}
+        if req.get("method") in ("chrome", "camoufox") and self.cfg["browser"].get("enabled") is not True:
+            return 400, {"ok": False, "error": "browser_disabled"}
         try:
-            url = ssrf.check_url(req["url"], resolve=True)
+            url = ssrf.check_url(req["url"], resolve=False)
         except ssrf.BlockedTarget as e:
             self._count("input:blocked-target")
             return 403, {"ok": False, "error": "blocked_target", "url": req.get("url")}
@@ -117,6 +120,25 @@ class Cascade:
         host = (urlsplit(url).hostname or "").lower()
         layers: list[dict[str, Any]] = []
 
+        # Rate policy precedes negative cache and DNS. On storage failure, pause
+        # all requests for one cooldown instead of losing the refusal.
+        try:
+            paused = time.monotonic() < self._rl_storage_pause or await asyncio.to_thread(self.store.rl_wait, host) > 0
+        except Exception:
+            log.warning("rate_policy_read_failed")
+            paused = True
+        if paused:
+            self._count("rl:cooldown")
+            return 429, {"ok": False, "status": 429, "error": "rate_limited", "layers": [],
+                         "tookMs": int((time.monotonic() - t0) * 1000)}
+        try:
+            async with asyncio.timeout(max(0, total - (time.monotonic() - t0))):
+                await asyncio.to_thread(ssrf.resolve_target, url)
+        except ssrf.BlockedTarget:
+            return 403, {"ok": False, "error": "blocked_target"}
+        except (ssrf.UrlError, TimeoutError):
+            return 400, {"ok": False, "error": "invalid_target"}
+
         key = hashlib.sha1(f"{url}|{mode}|{egress_req}|{method_req}".encode()).hexdigest()
         # Успех (включая thin) уже обрезан; отказы общие. Старый смешанный ключ не читаем.
         ok_key = f"{key}:ok:{max_chars}"
@@ -131,14 +153,6 @@ class Cascade:
                 cached["tookMs"] = int((time.monotonic() - t0) * 1000)
                 self._count("cache:hit")
                 return 200, cached
-
-        # 429-кулдаун домена
-        rl_wait = await asyncio.to_thread(self.store.rl_wait, host)
-        if rl_wait > 0:
-            self._count("rl:cooldown")
-            return 200, {"ok": False, "url": url, "finalUrl": url, "status": 429, "protection": "unknown",
-                         "error": f"домен недавно ответил 429 — повтор не раньше чем через {int(rl_wait) + 1} с",
-                         "layers": [], "tookMs": int((time.monotonic() - t0) * 1000)}
 
         # выбор egress: явный > выученное > routing > direct
         pref = None if method_req != "auto" else await asyncio.to_thread(self.store.pref_get, host)
@@ -155,7 +169,7 @@ class Cascade:
         if method_req != "auto":
             order = [method_req]
         else:
-            order = [m for m in ORDER if (m not in ("chrome", "camoufox") or self.cfg["browser"].get("enabled", False)) and (m != "jina" or self.cfg["jina"].get("enabled", False))]
+            order = [m for m in ORDER if (m not in ("chrome", "camoufox") or self.cfg["browser"].get("enabled") is True) and (m != "jina" or self.cfg["jina"].get("enabled", False))]
             if pref and pref[0] in order:
                 # выученный слой первым; при его неудаче — остальные в обычном порядке
                 order = [pref[0]] + [m for m in order if m != pref[0]]
@@ -184,6 +198,8 @@ class Cascade:
                 res = await self._run_layer(method, url, egress, budget, mode)
             except Busy:
                 self._count("browser:busy")
+                if idx > 0:
+                    return 400, {"ok": False, "error": "busy", "layers": layers}
                 return 503, {"ok": False, "error": "busy", "url": url, "layers": layers,
                              "tookMs": int((time.monotonic() - t0) * 1000)}
             layers.append(res.summary())
@@ -196,7 +212,19 @@ class Cascade:
                 return 403, {"ok": False, "error": "blocked_target", "url": url,
                              "finalUrl": res.final_url, "layers": layers, "tookMs": int((time.monotonic() - t0) * 1000)}
             if res.status == 429:
-                await asyncio.to_thread(self.store.rl_hit, host, float(self.cfg["memory"]["rl_seconds"]))
+                seconds = max(1.0, float(self.cfg["memory"]["rl_seconds"]))
+                try:
+                    await asyncio.to_thread(self.store.rl_hit, host, seconds)
+                except Exception:
+                    self._rl_storage_pause = time.monotonic() + seconds
+                    log.warning("rate_policy_write_failed")
+                return 429, {"ok": False, "status": 429, "error": "rate_limited", "layers": layers,
+                             "tookMs": int((time.monotonic() - t0) * 1000)}
+            if method in ("chrome", "camoufox") and res.error in (
+                "browser_isolation_unavailable", "browser_disabled", "browser_launch_failed", "budget_exhausted"
+            ):
+                # Local policy failures must not disclose a URL to a hosted reader.
+                return 400, {"ok": False, "error": res.error, "layers": layers}
             if res.verdict is not None and res.verdict.ok:
                 try:
                     ssrf.check_host(res.final_url or url, resolve=False)

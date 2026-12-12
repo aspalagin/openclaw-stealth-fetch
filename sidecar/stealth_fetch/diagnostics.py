@@ -6,7 +6,8 @@ PROTECTIONS = {"cloudflare", "ddos-guard", "qrator", "servicepipe", "smartcaptch
                "js-shell", "login-redirect", "unknown", ""}
 METHODS = {"http", "chrome", "camoufox", "jina", "routing", "auto"}
 EGRESS = {"direct", "ru", "auto"}
-CODES = {"operation_failed", "http_transport_failed", "response_body_too_large",
+CODES = {"rate_limited", "browser_isolation_unavailable",
+         "operation_failed", "http_transport_failed", "response_body_too_large",
          "proxy_route_unsupported", "browser_disabled", "browser_launch_failed",
          "browser_fetch_failed", "browser_content_failed", "browser_close_failed",
          "budget_exhausted", "unsupported_content_type", "too_many_redirects",

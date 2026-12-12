@@ -16,7 +16,9 @@ POST /fetch accepts url, extractMode, maxChars, egress, method, timeoutSeconds a
 
 http.max_body_bytes can lower the 8,000,000-byte hard response cap. A libcurl write callback counts decompressed bytes and aborts before copying an oversized chunk; CURLOPT_MAXFILESIZE_LARGE provides an additional native transfer-size limit. Jina uses the same transport and bound. Cancellation/deadline closes the per-hop session.
 
-Browser layers are disabled by default. Experimental opt-in requires browser.enabled=true, separately installed Chrome/Chromium and Xvfb paths, and optional Camoufox installation following upstream instructions. Provide external browser network and display isolation; application-level initial URL checks do not confine all browser traffic. Do not run as root or disable the sandbox to force startup. Sandbox launch errors fail the browser layer instead of retrying unsandboxed.
+Browser layers are disabled by default. Experimental opt-in requires browser.enabled=true, a dedicated non-root user, Linux x86-64 or arm64, libseccomp with the pinned Python binding, separately provisioned Chrome/Chromium and Xvfb or Camoufox. Keep chromium_sandbox=true. Worker isolation is mandatory; failure to apply it stops the request. Xvfb starts lazily. Provide private display and IPC isolation and keep host network controls in place.
+
+Each render gets a new browser context, without a persistent profile. Only the initial document and same-origin GET scripts, stylesheets, fetch and XHR may be supplied by the pinned HTTP transport (32 requests and http.max_body_bytes in aggregate per render, capped at 8,000,000 bytes). No browser-managed redirects, third-party content or sign-in flows. A 429 stops the cascade and returns HTTP 429 even for noCache. Update the plugin and sidecar together so the client treats it as terminal.
 
 Jina is separately opt-in through jina.enabled=true and receives the full target URL; JINA_API_KEY is optional, private runtime input. Readers are not a search API or guaranteed CAPTCHA solver. Review the root README and security/privacy limits before enabling them.
 

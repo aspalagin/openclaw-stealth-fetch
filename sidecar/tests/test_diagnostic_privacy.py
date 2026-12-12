@@ -59,7 +59,8 @@ def test_browser_raw_exception_is_not_a_diagnostic(monkeypatch,caplog):
     b.bcfg=DEFAULTS['browser'];b.pages_total={'chrome':0}
     def fail(*a,**k): raise RuntimeError(SENSITIVE)
     monkeypatch.setattr(b,'_get',fail);monkeypatch.setattr(b,'_close',lambda *a:None)
-    result=b._fetch_sync('chrome','https://example.com/?signature='+MARKER,'direct',5)
+    transport=SimpleNamespace(url='https://example.com/?signature='+MARKER, active=lambda:True)
+    result=b._fetch_sync('chrome',transport)
     assert result.error == 'browser_launch_failed'
     assert_private(result.summary(),caplog)
 

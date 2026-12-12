@@ -32,10 +32,10 @@ def test_chrome_sandbox_failure_never_downgrades(monkeypatch, tmp_path):
     def launch(**kw):
         calls.append(kw['chromium_sandbox'])
         raise RuntimeError('synthetic sandbox error')
-    pw=SimpleNamespace(chromium=SimpleNamespace(launch_persistent_context=launch),stop=lambda:None)
+    pw=SimpleNamespace(chromium=SimpleNamespace(launch=launch),stop=lambda:None)
     monkeypatch.setattr(patchright.sync_api,'sync_playwright',lambda:SimpleNamespace(start=lambda:pw))
     b=BrowserManager.__new__(BrowserManager)
     b.cfg=copy.deepcopy(DEFAULTS); b.bcfg=b.cfg['browser']; b.display=':99';b.state_dir=tmp_path
     monkeypatch.setattr(b,'ensure_xvfb',lambda:True)
-    with pytest.raises(RuntimeError,match='browser_launch_failed'): b._launch_chrome(_Instance('chrome'),'direct')
+    with pytest.raises(RuntimeError,match='browser_launch_failed'): b._launch_chrome(_Instance('chrome'))
     assert calls == [True]

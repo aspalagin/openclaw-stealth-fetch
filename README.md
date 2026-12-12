@@ -32,12 +32,12 @@ Direct HTTP/Jina responses have an 8,000,000-byte hard decoded-body cap (the Pyt
 
 ## Optional capabilities and privacy
 
-- Browser layers require browser.enabled=true, separately installed binaries/Xvfb, an unprivileged account and external network/display isolation. They are experimental: **the direct HTTP pinning guarantee does not cover browser redirects, subresources, service workers or WebSockets**. Chromium sandboxing remains enabled with no silent downgrade.
+- Browsers are **off by default**. Experimental Linux mode needs a dedicated non-root account, libseccomp and separate browser binaries. Direct network sockets are denied in browser workers and their children. Fresh contexts receive only limited same-origin GET responses via the pinned transport; redirects, third-party resources and sign-in sessions are not supported. See [browser limits](docs/security.md).
 - Jina requires jina.enabled=true; Firecrawl requires plugin firecrawlFallback=true. Both receive the full requested URL. Firecrawl keyless access is best-effort, not a guaranteed free tier, and may stop working or require authentication upstream. This plugin reads no Firecrawl API key.
 - noCache bypasses the local response cache and requests Firecrawl maxAge=0/storeInCache=false. Otherwise Firecrawl requests provider caching. This is not an end-to-end retention promise for Jina or target sites. Do not send confidential or credential-bearing URLs to external readers.
 - Error/warning/log/summary fields use fixed diagnostic codes or known labels, not raw provider messages, URL fragments or challenge text. Successful article content, titles and source URL metadata are intentionally preserved. Treat them as untrusted and potentially sensitive content.
 
-The sidecar has no authentication and enforces loopback bind. It persists fetched content, cookies and profiles; protect that state. HTTPS verification is not disabled. This package is not a complete sandbox for hostile browser workloads or a substitute for controlling local users and host networking.
+The sidecar has no authentication and enforces loopback bind. It persists fetched content and HTTP cookies, not browser profiles. Protect that state and any legacy profiles. HTTPS verification is not disabled. Browser network restrictions are not a complete sandbox or a substitute for controlling local users and host networking.
 
 ## Request lifecycle
 

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SidecarRequestError } from "../src/sidecar.js";
 import { runStealthFetch } from "../src/stealth.js";
 import { readBoundedText, ResponseLimitError } from "../src/streams.js";
 
@@ -53,18 +54,34 @@ const busy = () => new Response(null, { status: 503 });
 const blocked = () => Response.json({ ok: false });
 const success = () => Response.json({ success: true, data: { markdown: "Ordinary article" } });
 
-it.each([400, 403])("preserves refusal %i without reading the body or contacting a reader", async (status) => {
+it.each([400, 403, 429])("preserves refusal %i without reading the body or contacting a reader", async (status) => {
   const firecrawlFetchImpl = vi.fn(async () => success());
-  const expected = status === 400 ? /rejected the URL/ : /SSRF policy/;
   const cancel = vi.fn(() => new Promise<void>(() => {}));
   for (const body of [
     new ReadableStream<Uint8Array>({ start(c) { c.error(new Error("unreadable")); } }),
     new ReadableStream<Uint8Array>({ cancel }),
   ]) {
-    const fetchImpl = async () => new Response(body, { status });
-    await expect(runStealthFetch(params, config, { fetchImpl, firecrawlFetchImpl })).rejects.toThrow(expected);
+    const fetchImpl = vi.fn(async () => new Response(body, { status }));
+    const result = runStealthFetch(params, config, { fetchImpl, firecrawlFetchImpl });
+    if (status === 429) {
+      await expect(result).rejects.toBeInstanceOf(SidecarRequestError);
+      await expect(result).rejects.toMatchObject({ status: 429 });
+    } else {
+      await expect(result).rejects.toThrow(status === 400 ? /rejected the URL/ : /SSRF policy/);
+    }
+    expect(fetchImpl).toHaveBeenCalledOnce();
   }
   expect(cancel).toHaveBeenCalledOnce();
+  expect(firecrawlFetchImpl).not.toHaveBeenCalled();
+});
+
+it("stops on legacy HTTP 200 ok:false status:429 without retry or Firecrawl", async () => {
+  const fetchImpl = vi.fn(async () => Response.json({ ok: false, status: 429 }));
+  const firecrawlFetchImpl = vi.fn(async () => success());
+  const result = runStealthFetch(params, config, { fetchImpl, firecrawlFetchImpl });
+  await expect(result).rejects.toBeInstanceOf(SidecarRequestError);
+  await expect(result).rejects.toMatchObject({ status: 429 });
+  expect(fetchImpl).toHaveBeenCalledOnce();
   expect(firecrawlFetchImpl).not.toHaveBeenCalled();
 });
 

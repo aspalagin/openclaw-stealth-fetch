@@ -36,7 +36,7 @@ DEFAULTS: dict[str, Any] = {
     "budgets": {"http": 15, "chrome": 35, "camoufox": 35, "jina": 30, "total_default": 75, "total_cap": 110},
     "http": {"max_parallel": 8, "impersonate": "chrome", "max_redirects": 5, "max_body_bytes": 8_000_000},
     "browser": {
-        "enabled": False,  # Experimental: requires external network isolation.
+        "enabled": False,  # Experimental: requires the isolated Linux worker.
         "display": ":99",
         "screen": "1920x1080x24",
         "xvfb": "/usr/bin/Xvfb",
@@ -81,6 +81,10 @@ def load_config(path: str | None = None) -> dict[str, Any]:
         raise ValueError("sidecar listen.host must be loopback; remote mode is unsupported")
     if any(cfg.get("egress", {}).get("ru", {}).get(k) for k in ("proxy", "browser_proxy")):
         raise ValueError("proxy_route_unsupported: only direct pinned HTTP is supported")
+    if type(cfg["browser"].get("enabled")) is not bool:
+        raise ValueError("browser.enabled must be a boolean")
+    if cfg["browser"]["enabled"] and cfg["browser"].get("chromium_sandbox") is not True:
+        raise ValueError("browser_isolation_unavailable")
     cfg["_config_path"] = str(p)
     sd = Path(cfg["state_dir"])
     sd.mkdir(parents=True, exist_ok=True, mode=0o700)
