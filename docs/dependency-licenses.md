@@ -56,6 +56,7 @@ This is a metadata inventory for the pinned development/sidecar dependency snaps
 | [pydantic_core](https://pypi.org/project/pydantic_core/2.50.2/) | 2.50.2 | MIT |
 | [pyee](https://pypi.org/project/pyee/13.0.1/) | 13.0.1 | MIT |
 | [Pygments](https://pypi.org/project/Pygments/2.21.0/) | 2.21.0 | BSD-2-Clause |
+| [pyseccomp](https://pypi.org/project/pyseccomp/0.1.2/) | 0.1.2 | MIT |
 | [PySocks](https://pypi.org/project/PySocks/1.7.1/) | 1.7.1 | BSD-3-Clause |
 | [pytest](https://pypi.org/project/pytest/8.4.2/) | 8.4.2 | MIT |
 | [python-dateutil](https://pypi.org/project/python-dateutil/3.0.0/) | 3.0.0 | Apache-2.0 OR BSD-3-Clause |

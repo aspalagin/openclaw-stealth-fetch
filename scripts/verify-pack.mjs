@@ -19,7 +19,7 @@ for (const entry of dry.files) {
   assert.ok(allowed.has(entry.path), "Unexpected packed path: " + entry.path);
   assert.ok(!entry.path.includes("node_modules") && !entry.path.includes(".release-work"));
 }
-for (const required of ["dist/index.js", "openclaw.plugin.json", "LICENSE", "THIRD_PARTY_NOTICES.md", "sidecar/stealth_fetch/config.py"]) {
+for (const required of ["dist/index.js", "openclaw.plugin.json", "LICENSE", "THIRD_PARTY_NOTICES.md", "sidecar/stealth_fetch/config.py", "sidecar/stealth_fetch/browser_guard.py", "sidecar/stealth_fetch/browser_transport.py"]) {
   assert.ok(dry.files.some((f) => f.path === required), "Missing packed file: " + required);
 }
 const packed = JSON.parse(npm(["pack", "--json", "--ignore-scripts", "--pack-destination", destination]))[0];

@@ -49,6 +49,8 @@
     "sidecar/stealth_fetch/__init__.py",
     "sidecar/stealth_fetch/__main__.py",
     "sidecar/stealth_fetch/app.py",
+    "sidecar/stealth_fetch/browser_guard.py",
+    "sidecar/stealth_fetch/browser_transport.py",
     "sidecar/stealth_fetch/browsers.py",
     "sidecar/stealth_fetch/cascade.py",
     "sidecar/stealth_fetch/config.py",

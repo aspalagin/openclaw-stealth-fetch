@@ -48,7 +48,6 @@ async def lifespan(app: FastAPI):
     app.state.cascade = cascade
     app.state.browsers = browsers
     app.state.started = time.time()
-    await asyncio.to_thread(browsers.ensure_xvfb)
     try:
         await cascade.ensure_egress(force=True)
     except Exception as e:  # noqa: BLE001
@@ -59,8 +58,6 @@ async def lifespan(app: FastAPI):
             await asyncio.sleep(30)
             try:
                 await browsers.reap_idle()
-                if browsers.xvfb_state() != "running":
-                    await asyncio.to_thread(browsers.ensure_xvfb)
                 await cascade.ensure_egress()
             except Exception as e:  # noqa: BLE001
                 log.warning("housekeeping_failed")

@@ -3,9 +3,9 @@
  *
  * Классификация исходов:
  *  - SidecarFetchOk            — 200 ok:true;
- *  - SidecarBlockedError       — 200 ok:false (каскад не пробил защиту) → кандидат на Firecrawl-откат;
+ *  - SidecarBlockedError       — 200 ok:false (кроме status:429) → кандидат на Firecrawl-откат;
  *  - SidecarUnavailableError   — ECONNREFUSED/таймаут/5xx/503 busy после повторов/битый JSON → кандидат на откат;
- *  - SidecarRequestError       — 400 (невалидный URL), без отката;
+ *  - SidecarRequestError       — 400 (невалидный URL) или 429 (лимит запросов), без отката;
  *  - SsrFBlockedError          — 403 (SSRF-блок сайдкара), без отката;
  *  - AbortError               — внешний AbortSignal сработал; исходную причину не раскрываем.
  */
@@ -119,7 +119,7 @@ async function fetchWithDeadline(
 ): Promise<{ response: Response; rawText: string }> {
   try {
     return await fetchBoundedText(fetchImpl, url, init, {
-      maxBytes: MAX_RESPONSE_BYTES, deadlineMs, signal, skipBodyStatuses: [400, 403, 503],
+      maxBytes: MAX_RESPONSE_BYTES, deadlineMs, signal, skipBodyStatuses: [400, 403, 429, 503],
     });
   } catch (err) {
     throwIfAbortedSafe(signal);
@@ -215,6 +215,9 @@ export async function sidecarFetch(
     }
     if (response.status === 403) {
       throw new SsrFBlockedError(`Stealth fetch sidecar blocked the target (SSRF policy): ${detail}`);
+    }
+    if (response.status === 429 || (response.status === 200 && payload?.ok === false && payload.status === 429)) {
+      throw new SidecarRequestError(429, "Stealth fetch rate limited (429)");
     }
     if (!response.ok) {
       throw new SidecarUnavailableError(`sidecar: HTTP ${response.status}: ${detail}`);

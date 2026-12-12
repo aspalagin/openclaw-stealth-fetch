@@ -21,6 +21,7 @@ This plugin uses the public OpenClaw plugin SDK (OpenClaw contributors; MIT). Th
 | fastapi | 0.135.1 | MIT |
 | uvicorn | 0.42.0 | BSD-3-Clause |
 | psutil | 7.2.2 | BSD-3-Clause |
+| pyseccomp | 0.1.2 | MIT; system libseccomp is installed separately |
 | pytest (tests only) | 8.4.2 | MIT |
 
 The previous internal converter html2text was actively used in readability/raw fallbacks and is GPL-licensed. It has been replaced with markdownify in this public source; it is neither required nor copied. This is not a claim that all remaining dependencies are MIT: see the full [dependency-license inventory](docs/dependency-licenses.md) for direct and transitive metadata, including MPL and multi-license components. The dependency lock retains tld's upstream alternative-license expression rather than claiming it is MIT.
