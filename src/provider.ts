@@ -81,10 +81,12 @@ export function createStealthWebFetchProvider(deps: ProviderDeps = {}): WebFetch
           }
           throw err;
         }
+        const extractMode = readExtractMode(args.extractMode);
         const result = await runStealthFetch(
           {
+            source: "web_fetch",
             url: typeof args.url === "string" ? args.url : "",
-            extractMode: readExtractMode(args.extractMode),
+            extractMode,
             maxChars: readPositiveInteger(args.maxChars),
           },
           cfg,
@@ -98,7 +100,7 @@ export function createStealthWebFetchProvider(deps: ProviderDeps = {}): WebFetch
           ...(result.title ? { title: result.title } : {}),
           ...(result.contentType ? { contentType: result.contentType } : {}),
           extractor: result.extractor,
-          extractMode: readExtractMode(args.extractMode),
+          extractMode,
           text: result.text,
           rawLength: result.rawLength,
           truncated: result.truncated,

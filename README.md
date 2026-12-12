@@ -39,6 +39,14 @@ Direct HTTP/Jina responses have an 8,000,000-byte hard decoded-body cap (the Pyt
 
 The sidecar has no authentication and enforces loopback bind. It persists fetched content, cookies and profiles; protect that state. HTTPS verification is not disabled. This package is not a complete sandbox for hostile browser workloads or a substitute for controlling local users and host networking.
 
+## Cache and diagnostics
+
+The sidecar stores text after applying the requested limit. Successful responses (including short partial results) are cached separately by effective `maxChars`. Failures are shared across limits. Old mixed entries expire normally but are not read after upgrading. No migration or manual cache deletion is needed.
+
+Each call reaching the shared fetch routine emits one outcome record. `source` identifies `web_fetch` or `fetch_stealth`. A response with a non-2xx target status is marked `http_error` even when it contains text; the status and text remain available to the caller. A 2xx status does not establish content quality. The log reports text length before OpenClaw wrapping, not raw HTML length. It includes no target URL.
+
+`elapsedMs` covers time inside the plugin, including retries and fallback, not any earlier OpenClaw requests or cache hits. For sidecar responses, `tookMs` remains the sidecar's measurement. For a successful Firecrawl fallback it now includes the initial attempt. Count `stealth:firecrawl` for completed fallbacks and `fallback=failed` for failed ones; cancellations are reported separately.
+
 ## Development
 
 ~~~sh

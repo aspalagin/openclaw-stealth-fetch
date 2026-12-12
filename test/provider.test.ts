@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStealthWebFetchProvider } from "../src/provider.js";
 import { SidecarBlockedError, SidecarUnavailableError } from "../src/sidecar.js";
 import { fakeFirecrawl, freeLoopbackPort, okPayload, openclawConfig, sendJson, startFakeSidecar, type FakeSidecar } from "./helpers.js";
@@ -211,6 +211,35 @@ describe("провайдер stealth: execute", () => {
 });
 
 describe("провайдер stealth: keyless Firecrawl", () => {
+  it.each(["blocked", "unavailable"])("учитывает оба этапа при %s и фиксирует успех без URL", async (failure) => {
+    let ms = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => ms);
+    const logs: string[] = [];
+    const fc = fakeFirecrawl(() => {
+      ms += 17;
+      return { status: 200, body: { success: true, data: { markdown: "Example article" } } };
+    });
+    try {
+      const { tool } = providerTool({ firecrawlFallback: true }, {
+        logger: { info: (s) => logs.push(s), warn: (s) => logs.push(s), error: (s) => logs.push(s) },
+        fetchImpl: async () => {
+          ms += 900;
+          if (failure === "unavailable") throw new Error("private-marker");
+          return Response.json({ ok: false, protection: "qrator", layers: [] });
+        },
+        firecrawlFetchImpl: fc.fetchImpl,
+      });
+      const result = await tool.execute({ url: "https://example.com/?q=private-marker" }, {});
+      expect(result.tookMs).toBe(917);
+      expect(fc.calls).toHaveLength(1);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toContain("source=web_fetch outcome=ok stealth:firecrawl status=200");
+      expect(logs[0]).toContain("tookMs=917 elapsedMs=917");
+      expect(logs.join(" ")).not.toContain("private-marker");
+    } finally {
+      clock.mockRestore();
+    }
+  });
   it("ok:false + откат включён → keyless Firecrawl, extractor stealth:firecrawl, без Authorization", async () => {
     sidecar.setHandler((request, res) =>
       sendJson(res, 200, { ok: false, url: request.body?.url, protection: "qrator", error: "all layers blocked", layers: [{ method: "chrome", egress: "direct", result: "blocked" }] }),

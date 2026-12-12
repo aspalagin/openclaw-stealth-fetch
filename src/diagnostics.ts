@@ -12,8 +12,8 @@ const LABELS = new Set([
 export function diagnosticLabel(value: unknown, fallback = "unknown"): string {
   if (typeof value !== "string") return fallback;
   if (LABELS.has(value)) return value;
-  const [prefix, detail, extra] = value.split(":");
-  if (!extra && ["blocked", "empty", "prefer"].includes(prefix) && LABELS.has(detail)) return value;
+  const [prefix, detail, extra] = value.split(":", 3);
+  if (extra === undefined && ["blocked", "empty", "prefer"].includes(prefix) && LABELS.has(detail)) return value;
   return value === "skipped:recent-block" ? value : fallback;
 }
 export function diagnosticReason(value: unknown): string {
@@ -27,5 +27,3 @@ export function abortError(): Error {
 export function throwIfAbortedSafe(signal?: AbortSignal): void {
   if (signal?.aborted) throw abortError();
 }
-/** Network exceptions and provider messages can contain signed URLs/credentials. */
-export function transportFailure(): string { return "transport_failed"; }
