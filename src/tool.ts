@@ -1,4 +1,3 @@
-import { throwIfAbortedSafe } from "./diagnostics.js";
 /**
  * Инструмент fetch_stealth — явный вызов каскада с выбором egress/method.
  *
@@ -10,9 +9,12 @@ import { throwIfAbortedSafe } from "./diagnostics.js";
 import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { truncateSanitizedExternalContent, wrapExternalContent, wrapWebContent } from "openclaw/plugin-sdk/security-runtime";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
-import { PLUGIN_ID, PLUGIN_VERSION, TOOL_NAME, StealthConfigError, resolvePluginConfig, resolveToolDefaultMaxChars } from "./config.js";
-import { runStealthFetch, silentLogger, type StealthDeps } from "./stealth.js";
-import { EGRESS_VALUES, METHOD_VALUES, type Egress, type ExtractMode, type PluginLogger, type StealthMethod } from "./types.js";
+import { MIN_TOOL_MAX_CHARS, PLUGIN_ID, PLUGIN_VERSION, TOOL_NAME } from "./config.js";
+import { prepareToolRequest, type ToolDeps } from "./request.js";
+import { runStealthFetch } from "./stealth.js";
+import { EGRESS_VALUES, EXTRACT_MODE_VALUES, METHOD_VALUES } from "./types.js";
+
+export type { ToolDeps } from "./request.js";
 
 export const FETCH_STEALTH_DESCRIPTION =
   "Fetch a page through the stealth cascade (TLS impersonation → headed Chrome → Camoufox → Jina) with pinned direct HTTP and opt-in experimental browser/external readers; " +
@@ -26,60 +28,25 @@ export const FETCH_STEALTH_PARAMETERS = {
     url: { type: "string", description: "HTTP or HTTPS URL to fetch." },
     extractMode: {
       type: "string",
-      enum: ["markdown", "text"],
+      enum: [...EXTRACT_MODE_VALUES],
       description: 'Extraction mode: "markdown" (default) or "text".',
     },
     egress: {
       type: "string",
-      enum: ["auto", "ru", "direct"],
+      enum: [...EGRESS_VALUES],
       description: 'Egress: "auto" or "direct". Historical "ru" is unsupported and fails closed; no silent fallback.',
     },
     method: {
       type: "string",
-      enum: ["auto", "http", "chrome", "camoufox", "jina"],
+      enum: [...METHOD_VALUES],
       description: 'Cascade entry point: "auto" (default, full cascade) or force one layer: "http" (TLS impersonation), "chrome" (headed Chrome), "camoufox", "jina" (r.jina.ai).',
     },
-    maxChars: { type: "integer", minimum: 100, description: "Maximum characters to return (default: tools.web.fetch.maxChars or 50000)." },
+    maxChars: { type: "integer", minimum: MIN_TOOL_MAX_CHARS, description: "Maximum characters to return (default: tools.web.fetch.maxChars or 50000)." },
     noCache: { type: "boolean", description: "Bypass the sidecar cache and fetch fresh." },
   },
 } as const;
 
 const TITLE_MAX_CHARS = 512;
-
-export interface ToolDeps extends StealthDeps {
-  /** Актуальный конфиг OpenClaw для вызова (getRuntimeConfig → runtimeConfig → config → api.config). */
-  resolveConfig?: () => unknown;
-  /** plugins.entries.<id>.config из register(api) — запасной источник. */
-  pluginConfig?: Record<string, unknown>;
-}
-
-function readString(params: Record<string, unknown>, key: string): string | undefined {
-  const value = params[key];
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
-function readEnum<T extends string>(params: Record<string, unknown>, key: string, allowed: readonly T[]): T | undefined {
-  const value = readString(params, key)?.toLowerCase();
-  if (value === undefined) {
-    return undefined;
-  }
-  if (!(allowed as readonly string[]).includes(value)) {
-    throw new Error(`${key} must be one of ${allowed.join(", ")}`);
-  }
-  return value as T;
-}
-
-function readMaxChars(params: Record<string, unknown>): number | undefined {
-  const raw = params.maxChars;
-  if (raw === undefined || raw === null || raw === "") {
-    return undefined;
-  }
-  const value = typeof raw === "number" ? raw : Number(String(raw).trim());
-  if (!Number.isInteger(value) || value < 100) {
-    throw new Error("maxChars must be an integer >= 100");
-  }
-  return value;
-}
 
 /** Контекст, который ядро передаёт фабрике инструмента; поля берём по мере надобности. */
 export type ToolFactoryContext = Pick<OpenClawPluginToolContext, "config" | "runtimeConfig" | "getRuntimeConfig">;
@@ -89,7 +56,6 @@ export function configResolverFromContext(ctx: ToolFactoryContext | undefined, f
 }
 
 export function createFetchStealthTool(deps: ToolDeps = {}): AnyAgentTool {
-  const logger: PluginLogger = deps.logger ?? silentLogger;
   const tool = {
     name: TOOL_NAME,
     label: "Stealth Fetch",
@@ -97,36 +63,10 @@ export function createFetchStealthTool(deps: ToolDeps = {}): AnyAgentTool {
     description: FETCH_STEALTH_DESCRIPTION,
     parameters: FETCH_STEALTH_PARAMETERS,
     execute: async (_toolCallId: string, rawParams: unknown, signal?: AbortSignal) => {
-      throwIfAbortedSafe(signal);
-      const params = (rawParams && typeof rawParams === "object" ? rawParams : {}) as Record<string, unknown>;
-      const url = readString(params, "url");
-      if (!url) {
-        throw new Error("url is required");
-      }
-      const extractMode: ExtractMode = readEnum(params, "extractMode", ["markdown", "text"] as const) ?? "markdown";
-      const egress: Egress | undefined = readEnum(params, "egress", EGRESS_VALUES);
-      const method: StealthMethod | undefined = readEnum(params, "method", METHOD_VALUES);
-      const noCache = params.noCache === true;
-      const config = deps.resolveConfig?.();
-      let cfg;
-      try {
-        cfg = resolvePluginConfig({ config, pluginConfig: deps.pluginConfig });
-      } catch (err) {
-        if (err instanceof StealthConfigError) {
-          logger.error(err.message);
-        }
-        throw err;
-      }
-      const maxChars = readMaxChars(params) ?? resolveToolDefaultMaxChars(config);
+      const { cfg, params } = prepareToolRequest(rawParams, deps, signal);
+      const result = await runStealthFetch(params, cfg, deps, signal);
 
-      const result = await runStealthFetch(
-        { source: TOOL_NAME, url, extractMode, maxChars, egress, method, noCache },
-        cfg,
-        { ...deps, logger },
-        signal,
-      );
-
-      const bounded = truncateSanitizedExternalContent(result.text, maxChars);
+      const bounded = truncateSanitizedExternalContent(result.text, params.maxChars);
       const text = wrapWebContent(bounded.text, "web_fetch");
       const title = result.title
         ? wrapExternalContent(truncateSanitizedExternalContent(result.title, TITLE_MAX_CHARS).text, { source: "web_fetch", includeWarning: false })
@@ -141,7 +81,7 @@ export function createFetchStealthTool(deps: ToolDeps = {}): AnyAgentTool {
         method: result.method,
         egress: result.egress,
         extractor: result.extractor,
-        extractMode,
+        extractMode: params.extractMode,
         ...(result.cached !== undefined ? { cached: result.cached } : {}),
         ...(result.fallback ? { fallback: result.fallback } : {}),
         ...(result.layers && result.layers.length ? { layers: result.layers } : {}),

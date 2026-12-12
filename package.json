@@ -24,6 +24,7 @@
     "dist/src/diagnostics.js",
     "dist/src/firecrawl.js",
     "dist/src/provider.js",
+    "dist/src/request.js",
     "dist/src/sidecar.js",
     "dist/src/ssrf.js",
     "dist/src/stealth.js",
