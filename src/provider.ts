@@ -35,7 +35,6 @@ export function createStealthWebFetchProvider(deps: ProviderDeps = {}): WebFetch
     envVars: [],
     placeholder: "",
     signupUrl: "",
-    autoDetectOrder: 90,
     credentialPath: STEALTH_CREDENTIAL_PATH,
     inactiveSecretPaths: [],
     // Провайдер keyless: credential-аксессоры — безопасные заглушки, ничего не читают и не пишут.
