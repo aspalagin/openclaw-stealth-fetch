@@ -10,9 +10,11 @@ Classification rules:
 """
 from __future__ import annotations
 
-import html as htmlmod
 import re
 from dataclasses import dataclass
+from io import StringIO
+
+from lxml import etree
 
 BLOCK_STATUS = {401, 403, 405, 406, 407, 409, 412, 418, 421, 429, 451, 500, 502, 503, 999}
 BODY_SIG_MAX_TEXT = 2500  # видимого текста меньше — страница подозрительна, смотрим body-сигнатуры
@@ -70,26 +72,65 @@ CHALLENGE_RX = re.compile(
     re.I,
 )
 
-_TAG_BLOCKS = re.compile(r"(?is)<(script|style|noscript|svg|template)[^>]*>.*?</\1>")
-_TAGS = re.compile(r"(?s)<[^>]+>")
+_HIDDEN = {"script", "style", "noscript", "svg", "template"}
 _WS = re.compile(r"\s+")
-_TITLE = re.compile(r"(?is)<title[^>]*>(.*?)</title>")
 _SCRIPT = re.compile(r"(?i)<script\b")
 
 
-def strip_text(h: str) -> str:
-    """Видимый текст: без script/style/noscript/svg, тегов и лишних пробелов."""
+class _PageText:
+    """Collect visible text and the first title as parser events, without building a DOM."""
+
+    def __init__(self):
+        self.text = StringIO()
+        self.hidden_depth = 0
+        self.title_start = self.title_end = None
+
+    def start(self, tag, attrs):
+        if self.hidden_depth or tag in _HIDDEN:
+            self.hidden_depth += 1
+            return
+        self.text.write(" ")
+        if tag == "title" and self.title_start is None:
+            self.title_start = self.text.tell()
+
+    def data(self, text):
+        if not self.hidden_depth:
+            self.text.write(text)
+
+    def comment(self, text):
+        self.data(" ")
+
+    def end(self, tag):
+        if self.hidden_depth:
+            self.hidden_depth -= 1
+        elif tag == "title" and self.title_end is None:
+            self.title_end = self.text.tell()
+        if not self.hidden_depth:
+            self.text.write(" ")
+
+    def close(self) -> tuple[str, str]:
+        text = self.text.getvalue()
+        title = text[self.title_start:self.title_end] if self.title_start is not None else ""
+        return _WS.sub(" ", text).strip(), _WS.sub(" ", title).strip()[:200]
+
+
+def _page_text(h: str) -> tuple[str, str]:
     if not h:
-        return ""
-    h = _TAG_BLOCKS.sub(" ", h)
-    h = _TAGS.sub(" ", h)
-    h = htmlmod.unescape(h)
-    return _WS.sub(" ", h).strip()
+        return "", ""
+    parser = etree.HTMLParser(target=_PageText(), encoding="utf-8", no_network=True,
+                              huge_tree=False, collect_ids=False)
+    try:
+        return etree.HTML(h.encode("utf-8", "replace"), parser=parser)
+    except (etree.ParserError, etree.XMLSyntaxError):
+        return "", ""
+
+
+def strip_text(h: str) -> str:
+    return _page_text(h)[0]
 
 
 def title_of(h: str) -> str:
-    m = _TITLE.search(h or "")
-    return _WS.sub(" ", htmlmod.unescape(m.group(1))).strip()[:200] if m else ""
+    return _page_text(h)[1]
 
 
 @dataclass
@@ -115,9 +156,9 @@ class Verdict:
 def classify(status: int, h: str, final_url: str, text_len: int | None = None) -> Verdict:
     """Классификация ответа. text_len — длина ВИДИМОГО текста (strip_text), не article-экстракта."""
     h = h or ""
+    text, title = _page_text(h)
     if text_len is None:
-        text_len = len(strip_text(h))
-    title = title_of(h)
+        text_len = len(text)
     probe = f"{title}\n{final_url or ''}"
     for name, rx in TITLE_SIGS:
         if re.search(rx, probe, re.I):
