@@ -10,10 +10,18 @@ This is not a universal CAPTCHA bypass or a search API replacement. Challenge pa
 - Node 24.16+ on the 24 line, or 26.1+; development/CI use 26.12.1.
 - Python 3.12+ and Linux for the sidecar; the pinned lock is tested on Python 3.12.3.
 
-Current stable installation (the development branch may be ahead):
+Choose one registry to install the latest stable version.
+
+From ClawHub
 
 ~~~sh
-openclaw plugins install @aspalagin/openclaw-stealth-fetch@0.1.3
+openclaw plugins install clawhub:@aspalagin/openclaw-stealth-fetch
+~~~
+
+From npm
+
+~~~sh
+openclaw plugins install npm:@aspalagin/openclaw-stealth-fetch
 ~~~
 
 Installation does not deploy a sidecar, install browser binaries, modify service configuration or restart OpenClaw. Follow [sidecar setup](sidecar/README.md) and [deployment](docs/deployment.md). Merge [example OpenClaw settings](examples/openclaw.json) into existing configuration; do not replace it wholesale. Apply changes through your normal operator-controlled workflow.
