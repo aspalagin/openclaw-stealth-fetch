@@ -1,4 +1,7 @@
 """Synthetic challenge regressions; no captured HTML, cookies or response tokens."""
+import asyncio
+import threading
+
 import pytest
 from stealth_fetch.detect import classify, strip_text, title_of, challenge_in_progress
 
@@ -65,3 +68,41 @@ def test_helpers():
     assert strip_text("<p>x<script>secret()</script> z</p>") == "x z"
     assert challenge_in_progress("<title>Just a moment</title>")
     assert not challenge_in_progress("<title>Ordinary article</title>")
+
+
+def test_visible_text_and_title_follow_html_boundaries():
+    html = ('<TITLE lang="ru"> Новости &amp; спорт </TITLE><p>A<!-- note -->B</p>'
+            '<template><b>hidden</b></template><svg><title>hidden</title></svg>'
+            '<noscript>hidden</noscript><style>hidden</style><p>До&nbsp;связи</p>')
+    assert strip_text(html) == "Новости & спорт A B До связи"
+    assert title_of(html) == "Новости & спорт"
+    assert title_of("<title>" + "я" * 250 + "</title>") == "я" * 200
+
+
+def test_truncated_html_keeps_text_without_counting_unclosed_script():
+    html = "<title>News</title><p>Story</p><script>" + "incomplete " * 500
+    verdict = classify(200, html, "https://example.com/")
+    assert (verdict.title, verdict.text_len, verdict.kind) == ("News", len("News Story"), "empty")
+    assert strip_text("<p>Story</p><span class=") == "Story"
+
+
+def test_http_classification_runs_off_event_loop(tmp_path, monkeypatch):
+    from stealth_fetch import layers
+    from stealth_fetch.config import DEFAULTS
+    from stealth_fetch.transport import PinnedResponse
+
+    loop_thread = threading.get_ident()
+
+    async def response(*args, **kwargs):
+        return PinnedResponse(200, {}, b"<title>Just a moment</title>", "utf-8", "192.0.2.1")
+
+    def check_thread(*args):
+        assert threading.get_ident() != loop_thread
+        return classify(*args)
+
+    monkeypatch.setattr(layers, "pinned_get", response)
+    monkeypatch.setattr(layers, "classify", check_thread)
+    (tmp_path / "cookies").mkdir()
+    http = layers.HttpLayer({**DEFAULTS, "state_dir": str(tmp_path)})
+    result = asyncio.run(http.fetch("https://example.com/", "direct", 5))
+    assert result.result_label == "blocked:cloudflare"

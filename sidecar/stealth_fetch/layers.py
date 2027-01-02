@@ -145,14 +145,14 @@ class HttpLayer:
                 res.error = "http_transport_failed"
             finally:
                 self.save_cookies()
+            if res.html and not res.error:
+                if res.content_type.startswith(("text/html", "application/xhtml")):
+                    res.verdict = await asyncio.to_thread(classify, res.status, res.html, res.final_url)
+                    res.title = res.verdict.title
+                else:
+                    res.verdict = Verdict("ok" if 200 <= res.status < 300 else "block",
+                                          "" if 200 <= res.status < 300 else "unknown", len(res.html), "")
         res.took_ms = int((time.monotonic() - t0) * 1000)
-        if res.html and not res.error:
-            if res.content_type.startswith(("text/html", "application/xhtml")):
-                res.verdict = classify(res.status, res.html, res.final_url)
-                res.title = res.verdict.title
-            else:
-                res.verdict = Verdict("ok" if 200 <= res.status < 300 else "block",
-                                      "" if 200 <= res.status < 300 else "unknown", len(res.html), "")
         return res
 
 
